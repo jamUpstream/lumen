@@ -1,0 +1,72 @@
+diff --git a/node_modules/expo-speech/android/src/main/java/expo/modules/speech/SpeechModule.kt b/node_modules/expo-speech/android/src/main/java/expo/modules/speech/SpeechModule.kt
+index af958a5..96434fa 100644
+--- a/node_modules/expo-speech/android/src/main/java/expo/modules/speech/SpeechModule.kt
++++ b/node_modules/expo-speech/android/src/main/java/expo/modules/speech/SpeechModule.kt
+@@ -109,28 +109,32 @@ class SpeechModule : Module() {
+     options.pitch?.let(textToSpeech::setPitch)
+     options.rate?.let(textToSpeech::setSpeechRate)
+ 
+-    textToSpeech.language = options.language?.let {
+-      try {
+-        val locale = Locale.Builder().setLanguage(it).build()
+-        val languageAvailable = textToSpeech.isLanguageAvailable(locale)
+-
+-        return@let if (
+-          languageAvailable != TextToSpeech.LANG_MISSING_DATA &&
+-          languageAvailable != TextToSpeech.LANG_NOT_SUPPORTED
+-        ) {
+-          locale
+-        } else {
++    val voiceName = options.voice
++    if (voiceName != null) {
++      // setLanguage loads the engine's default voice. An explicit voice already includes its locale.
++      val voice = textToSpeech.voices?.firstOrNull { it.name == voiceName }
++      if (voice == null || textToSpeech.setVoice(voice) != TextToSpeech.SUCCESS || textToSpeech.voice?.name != voiceName) {
++        sendEvent(speakingErrorEvent, idToMap(id).apply { putString("error", "selected_voice_unavailable") })
++        return
++      }
++    } else {
++      textToSpeech.language = options.language?.let {
++        try {
++          val locale = Locale.Builder().setLanguage(it).build()
++          val languageAvailable = textToSpeech.isLanguageAvailable(locale)
++
++          return@let if (
++            languageAvailable != TextToSpeech.LANG_MISSING_DATA &&
++            languageAvailable != TextToSpeech.LANG_NOT_SUPPORTED
++          ) {
++            locale
++          } else {
++            Locale.getDefault()
++          }
++        } catch (_: IllformedLocaleException) {
+           Locale.getDefault()
+         }
+-      } catch (_: IllformedLocaleException) {
+-        Locale.getDefault()
+-      }
+-    } ?: Locale.getDefault()
+-
+-    options.voice?.let { voiceName ->
+-      textToSpeech.voices
+-        .firstOrNull { it.name == voiceName }
+-        ?.let(textToSpeech::setVoice)
++      } ?: Locale.getDefault()
+     }
+ 
+     val params = Bundle().apply {
+@@ -140,12 +144,13 @@ class SpeechModule : Module() {
+       }
+     }
+ 
+-    textToSpeech.speak(
++    val status = textToSpeech.speak(
+       text,
+       TextToSpeech.QUEUE_ADD,
+       params,
+       id
+     )
++    if (status != TextToSpeech.SUCCESS) sendEvent(speakingErrorEvent, idToMap(id))
+   }
+ 
+   // TextToSpeech object related code

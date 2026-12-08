@@ -1,0 +1,56 @@
+{
+  "expo": {
+    "name": "Lumen",
+    "slug": "lumen",
+    "version": "0.2.0",
+    "scheme": "lumen",
+    "orientation": "default",
+    "userInterfaceStyle": "automatic",
+    "icon": "./assets/lumen-app-icon.png",
+    "web": {
+      "output": "server"
+    },
+    "ios": {
+      "bundleIdentifier": "com.jamupstream.lumen",
+      "supportsTablet": true
+    },
+    "android": {
+      "package": "com.jamupstream.lumen",
+      "versionCode": 3,
+      "allowBackup": false,
+      "predictiveBackGestureEnabled": true,
+      "softwareKeyboardLayoutMode": "resize",
+      "adaptiveIcon": {
+        "backgroundColor": "#161616",
+        "foregroundImage": "./assets/lumen-adaptive-icon.png"
+      }
+    },
+    "plugins": [
+      "expo-router",
+      "expo-status-bar",
+      "expo-font",
+      [
+        "expo-dev-client",
+        {
+          "toolsButton": false
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Choose photos to attach to Lumen chats or use in your profile.",
+          "cameraPermission": "Allow Lumen to take a photo for your chat."
+        }
+      ],
+      "expo-secure-store",
+      [
+        "expo-speech-recognition",
+        {
+          "microphonePermission": "Allow Lumen to use the microphone for dictation.",
+          "speechRecognitionPermission": "Allow Lumen to convert your speech to text.",
+          "androidSpeechServicePackages": ["com.google.android.googlequicksearchbox", "com.google.android.as"]
+        }
+      ]
+    ]
+  }
+}

@@ -1,0 +1,26 @@
+node_modules/
+.expo/
+.playwright-cli/
+output/
+ios/
+dist/
+expo-env.d.ts
+*.tsbuildinfo
+*.log
+.env
+.env.*
+!.env.example
+.DS_Store
+*.keystore
+*.jks
+*.p12
+*.pem
+android/.kotlin/
+android/app/src/main/assets/ggml-hexagon/
+
+# Local design and planning files
+/Lumen mobile mockup*
+/lumen-build-prompt.md
+/PLAN.md
+/assets/lumen-logo.png
+/assets/lumen-logo.svg
