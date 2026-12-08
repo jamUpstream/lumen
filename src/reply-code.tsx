@@ -7,6 +7,8 @@ import { artifactFile } from './artifact-file';
 import { CopyControl } from './copy-control';
 import { HtmlPreview } from './html-preview';
 import { Overlay, sheetScrollIndicators } from './overlay';
+import { isLongReply, replyExcerpt } from './reply-display';
+import { ReplyPages } from './reply-pages';
 import { useLumen } from './state';
 import { useToast } from './toast-state';
 import { Action, Header, Icon, IconButton, Label } from './ui';
@@ -25,6 +27,7 @@ export function ReplyCode({ code, language, renderMarkdown, showPreview = true, 
 }) {
   const { colors } = useLumen();
   const [expanded, setExpanded] = useState<'code' | 'preview' | null>(null);
+  const excerpt = useMemo(() => embedded ? code : replyExcerpt(code), [code, embedded]);
   const htmlTitle = code.match(/<title\b[^>]*>\s*([^<>]{1,90})<\/title\s*>/iu)?.[1].trim();
   const markdownTitle = code.match(/^#\s+(.{1,90})$/mu)?.[1].trim();
   const preview: CodePreview | undefined = !showPreview || !code.trim() ? undefined
@@ -44,8 +47,9 @@ export function ReplyCode({ code, language, renderMarkdown, showPreview = true, 
           {!embedded && <IconButton icon="expand" label="Expand code" size={44} glyphSize={20} solid={false} highlight onPress={() => open('code')} />}
         </View>
         <ScrollView horizontal nestedScrollEnabled showsHorizontalScrollIndicator={!embedded} indicatorStyle={colors.dark ? 'white' : 'black'}>
-          <CodeText code={code} language={language} />
+          <CodeText code={excerpt} language={language} />
         </ScrollView>
+        {excerpt.length < code.length && <Label muted kind="small" style={styles.excerptNote}>Showing the start of the code</Label>}
       </View>
       {preview && <Action label={`Preview ${preview.title}`} onPress={() => open('preview')} highlightColor={colors.button}
         style={[styles.artifact, { backgroundColor: colors.card, borderColor: colors.line }]}>
@@ -68,7 +72,8 @@ function CodeSheet({ code, language, onClose, preview, initialMode }: CodeBlock 
 }) {
   const { colors } = useLumen();
   const { bottom } = useSafeAreaInsets();
-  const [wrap, setWrap] = useState(false);
+  const long = useMemo(() => isLongReply(code), [code]);
+  const [wrap, setWrap] = useState(long);
   const [menuOpen, setMenuOpen] = useState(false);
   const [mode, setMode] = useState(initialMode);
   const [exporting, setExporting] = useState(false);
@@ -140,10 +145,12 @@ function CodeSheet({ code, language, onClose, preview, initialMode }: CodeBlock 
       <View style={[styles.sheetBody, { backgroundColor: colors.bar, borderColor: colors.line }]}>
         {showingPreview && preview.kind === 'HTML' ? (
           <View style={{ flex: 1, paddingBottom: bottom }}><HtmlPreview code={savedSource ?? code} /></View>
+        ) : showingPreview && isLongReply(savedSource ?? code) ? (
+          <ReplyPages source={savedSource ?? code} />
         ) : showingPreview ? (
           <ScrollView contentContainerStyle={[styles.document, { paddingBottom: bottom + 16 }]}
             nestedScrollEnabled {...sheetScrollIndicators}>{preview.markdown?.(savedSource ?? code)}</ScrollView>
-        ) : <ScrollView testID="expanded-code" nestedScrollEnabled {...sheetScrollIndicators}
+        ) : long ? <ReplyPages source={code} code wrap={wrap} /> : <ScrollView testID="expanded-code" nestedScrollEnabled {...sheetScrollIndicators}
           contentContainerStyle={{ paddingTop: 12, paddingBottom: bottom + 16 }}>
           {wrap ? text : (
             <ScrollView horizontal nestedScrollEnabled {...sheetScrollIndicators}>
@@ -240,6 +247,7 @@ const styles = StyleSheet.create({
   language: { flex: 1 },
   code: { fontFamily: monospace, fontSize: 13, lineHeight: 21 },
   preview: { padding: 12 },
+  excerptNote: { paddingHorizontal: 12, paddingBottom: 10 },
   sheetTitle: { flex: 1, fontSize: 18, lineHeight: 24 },
   actions: { flexDirection: 'row' },
   sheetBody: { flex: 1, minHeight: 0, borderTopWidth: StyleSheet.hairlineWidth },

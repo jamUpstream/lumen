@@ -1,16 +1,19 @@
 import Markdown, { createMarkdownIt, type ASTNode, type MarkdownStyleMap, type RenderRules } from '@ronradtke/react-native-markdown-display';
-import { Fragment, type ReactNode, useMemo, useState } from 'react';
+import { Fragment, memo, type ReactNode, useMemo, useState } from 'react';
 import { Keyboard, Linking, Platform, ScrollView, StyleSheet, Text, type TextProps, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CopyControl } from './copy-control';
 import { Overlay, sheetScrollIndicators } from './overlay';
 import { ReplyCode } from './reply-code';
+import { fencedReplyArtifact, isLongReply, replyExcerpt } from './reply-display';
 import { hasHtmlMarkup, normalizeChatReply, type ReplyFormat, standaloneHtml } from './reply-html';
+import { ReplyPages } from './reply-pages';
 import { useLumen } from './state';
 import { responseType } from './theme';
 import { Action, Header, Icon, IconButton, Label } from './ui';
 
 const parser = createMarkdownIt({ typographer: false });
+const ParsedMarkdown = memo(Markdown);
 const monospace = Platform.OS === 'ios' ? 'Menlo' : 'monospace';
 
 function SelectableText(props: TextProps) {
@@ -82,7 +85,9 @@ const layout = StyleSheet.create({
   table: { minWidth: 0, flex: 1, borderWidth: StyleSheet.hairlineWidth, borderRadius: 8, overflow: 'hidden' },
 });
 
-function ExpandContent({ title, children, source }: { title: string; children: ReactNode; source?: string }) {
+function ExpandContent({ title, children, source, paged = false }: {
+  title: string; children?: ReactNode; source?: string; paged?: boolean;
+}) {
   const { colors } = useLumen();
   const { bottom } = useSafeAreaInsets();
   const [open, setOpen] = useState(false);
@@ -99,7 +104,8 @@ function ExpandContent({ title, children, source }: { title: string; children: R
         {source !== undefined && <CopyControl label="Copy expanded reply" content={source} />}
       </Header>
     )}>
-      {() => <ScrollView contentContainerStyle={[layout.reader, { paddingBottom: bottom + 16 }]} nestedScrollEnabled
+      {() => paged && source !== undefined ? <ReplyPages source={source} />
+        : <ScrollView contentContainerStyle={[layout.reader, { paddingBottom: bottom + 16 }]} nestedScrollEnabled
         {...sheetScrollIndicators}>{children}</ScrollView>}
     </Overlay>}
   </>;
@@ -117,12 +123,36 @@ function ReplyTable({ children, columns, expanded }: { children: ReactNode; colu
   </View>;
 }
 
-export function MarkdownReply({ content, format = 'chat', expanded = false, showArtifacts = true }: {
-  content: string; format?: ReplyFormat; expanded?: boolean; showArtifacts?: boolean;
-}) {
+type ReplyProps = { content: string; format?: ReplyFormat; expanded?: boolean; showArtifacts?: boolean; streaming?: boolean };
+
+export function MarkdownReply({ streaming, ...props }: ReplyProps) {
+  const { content, expanded, format = 'chat', showArtifacts = true } = props;
+  const long = useMemo(() => !streaming && isLongReply(content), [content, streaming]);
+  if (!streaming && !long) return <FormattedReply {...props} />;
+  return <BoundedReply content={content} format={format} streaming={streaming} expanded={expanded} showArtifacts={showArtifacts} />;
+}
+
+function BoundedReply({ content, format = 'chat', expanded, showArtifacts, streaming }: ReplyProps) {
+  const artifact = useMemo(() => {
+    if (streaming || !showArtifacts || format === 'chat') return;
+    const code = (format === 'html' ? standaloneHtml(content) : undefined) ?? fencedReplyArtifact(content, format);
+    if (code && (format === 'markdown' || hasHtmlMarkup(code))) return { code, language: format };
+  }, [content, format, showArtifacts, streaming]);
+  if (expanded) return <ReplyPages source={content} />;
+  const text = replyExcerpt(content);
+  return <>
+    {artifact ? <ReplyCode code={artifact.code} language={artifact.language} renderMarkdown={(source) =>
+      <MarkdownReply content={source} expanded showArtifacts={false} />} />
+      : <Label kind="response" selectable>{text}{text.length < content.length ? '…' : ''}</Label>}
+    {streaming && text.length < content.length && <Label kind="small" muted>Receiving the rest of the reply…</Label>}
+    {!streaming && <ExpandContent title="Reply" source={content} paged />}
+  </>;
+}
+
+function FormattedReply({ content, format = 'chat', expanded = false, showArtifacts = true }: ReplyProps) {
   const { colors, preferences: { responseFont, interfaceFont } } = useLumen();
   const [multiline, setMultiline] = useState(false);
-  const html = standaloneHtml(content);
+  const html = useMemo(() => standaloneHtml(content), [content]);
   const markdown = useMemo(() => format === 'html' ? content : normalizeChatReply(content), [content, format]);
   const replyRules = useMemo<RenderRules>(() => {
     const renderMarkdown = (source: string) => <MarkdownReply content={source} expanded showArtifacts={false} />;
@@ -172,8 +202,8 @@ export function MarkdownReply({ content, format = 'chat', expanded = false, show
 
   return <>
     <View onLayout={expanded ? undefined : ({ nativeEvent: { layout: bounds } }) => setMultiline(bounds.height >= 38)}>
-      <Markdown markdownit={parser} rules={replyRules} textcomponent={SelectableText} colorScheme={colors.dark ? 'dark' : 'light'}
-        style={style} onLinkPress={openLink}>{markdown}</Markdown>
+      <ParsedMarkdown markdownit={parser} rules={replyRules} textcomponent={SelectableText} colorScheme={colors.dark ? 'dark' : 'light'}
+        style={style} onLinkPress={openLink}>{markdown}</ParsedMarkdown>
     </View>
     {!expanded && showArtifacts && multiline && <ExpandContent title="Reply" source={markdown}>
       <MarkdownReply content={markdown} format={format} expanded showArtifacts={false} />

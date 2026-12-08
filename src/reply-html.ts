@@ -1,4 +1,5 @@
 export type ReplyFormat = 'chat' | 'html' | 'markdown';
+export const maxHtmlPreviewCharacters = 128_000;
 
 export function requestedReplyFormat(prompt: string, interfaceTask = false, revisingHtml = false): ReplyFormat {
   const request = prompt.trim().replace(/^(?:\/[\w-]+\s+)?(?:hey lumen[, ]+)?(?:(?:can|could|would) you )?(?:please )?/iu, '');

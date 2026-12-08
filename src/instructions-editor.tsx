@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Keyboard, Platform, StyleSheet, TextInput, type TextStyle, View } from 'react-native';
-import { Overlay, useSheetBottomInset } from './overlay';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Overlay } from './overlay';
 import { useLumen } from './state';
 import { interfaceType } from './theme';
 import { useToast } from './toast-state';
@@ -9,7 +10,7 @@ import { SheetHeader } from './ui';
 export function InstructionsEditor({ onClose }: { onClose: () => void }) {
   const { colors, preferences, update, select } = useLumen();
   const showToast = useToast();
-  const bottom = useSheetBottomInset();
+  const { bottom } = useSafeAreaInsets();
   const [draft, setDraft] = useState(preferences.responseInstructions);
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -34,12 +35,7 @@ export function InstructionsEditor({ onClose }: { onClose: () => void }) {
   }
 
   return (
-    <Overlay kind="full-sheet" onClose={onClose} preventDismiss={saving}
-      onBack={() => {
-        if (saving) return true;
-        Keyboard.dismiss();
-        return false;
-      }}
+    <Overlay kind="full-sheet" scrollableSheet onClose={onClose} preventDismiss={saving}
       sheetHeader={(close) => (
         <SheetHeader title="Instructions" closeLabel="Close instructions" closeDisabled={saving} onClose={() => dismiss(close)}
           confirm={{ label: 'Save instructions', disabled: !canSave, onPress: () => { void save(close); } }} />
@@ -55,6 +51,7 @@ export function InstructionsEditor({ onClose }: { onClose: () => void }) {
             editable={!saving}
             keyboardAppearance={colors.dark ? 'dark' : 'light'}
             multiline
+            scrollEnabled
             maxLength={2000}
             style={[styles.input, interfaceType(preferences.interfaceFont), { color: colors.ink },
               Platform.OS === 'web' && { scrollbarWidth: 'none' } as TextStyle]}
@@ -66,6 +63,6 @@ export function InstructionsEditor({ onClose }: { onClose: () => void }) {
 }
 
 const styles = StyleSheet.create({
-  content: { flex: 1 },
-  input: { flex: 1, paddingHorizontal: 20, paddingVertical: 12, textAlignVertical: 'top', fontSize: 18, lineHeight: 27 },
+  content: { flex: 1, minHeight: 0 },
+  input: { flex: 1, minHeight: 0, paddingHorizontal: 20, paddingVertical: 12, textAlignVertical: 'top', fontSize: 18, lineHeight: 27 },
 });

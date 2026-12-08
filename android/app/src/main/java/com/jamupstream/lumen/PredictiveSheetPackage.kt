@@ -91,12 +91,23 @@ private class PredictiveSheetView(private val reactContext: ThemedReactContext) 
 
   override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
     super.onWindowFocusChanged(hasWindowFocus)
-    if (hasWindowFocus) registerBackCallback()
+    if (hasWindowFocus) {
+      registerBackCallback()
+    } else {
+      unregisterBackCallback()
+      restorePreview()
+    }
+  }
+
+  override fun onApplyWindowInsets(insets: WindowInsets): WindowInsets {
+    // The IME owns predictive progress while it is visible in this window.
+    if (insets.isVisible(WindowInsets.Type.ime())) unregisterBackCallback()
+    else registerBackCallback(imeVisible = false)
+    return super.onApplyWindowInsets(insets)
   }
 
   override fun onDetachedFromWindow() {
-    dispatcher?.unregisterOnBackInvokedCallback(callback)
-    dispatcher = null
+    unregisterBackCallback()
     animate().cancel()
     scaleX = 1f
     scaleY = 1f
@@ -104,11 +115,16 @@ private class PredictiveSheetView(private val reactContext: ThemedReactContext) 
     super.onDetachedFromWindow()
   }
 
-  private fun registerBackCallback() {
-    if (!isAttachedToWindow || !hasWindowFocus() || dispatcher != null) return
+  private fun registerBackCallback(imeVisible: Boolean = keyboardVisible()) {
+    if (!isAttachedToWindow || !hasWindowFocus() || dispatcher != null || imeVisible) return
     dispatcher = findOnBackInvokedDispatcher()?.also {
       it.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback)
     }
+  }
+
+  private fun unregisterBackCallback() {
+    dispatcher?.unregisterOnBackInvokedCallback(callback)
+    dispatcher = null
   }
 
   private fun keyboardVisible() = rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true

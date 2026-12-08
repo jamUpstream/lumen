@@ -33,6 +33,10 @@ export function addKeyboardHideListener(listener: () => void) {
   return native?.KeyboardEvents.addListener('keyboardDidHide', listener) ?? Keyboard.addListener('keyboardDidHide', listener);
 }
 
+export function isKeyboardVisible() {
+  return native?.KeyboardController.isVisible() ?? Keyboard.isVisible();
+}
+
 export function useKeyboardDockOffset(bottomInset: number) {
   const progress = useNativeKeyboardContext()?.reanimated.progress;
   return useAnimatedStyle(() => ({

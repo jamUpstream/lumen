@@ -7,7 +7,7 @@ import Animated, {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { FormSheet } from 'react-native-screens/experimental';
 import { scheduleOnRN } from 'react-native-worklets';
-import { KeyboardViewport } from './keyboard';
+import { isKeyboardVisible, KeyboardViewport } from './keyboard';
 import { useLumen } from './state';
 import { ToastViewport } from './toast';
 
@@ -135,6 +135,14 @@ function GestureOverlay({ kind, onClose, onBack, fullWidth = false, sheetHeader,
     if (!preventDismiss && !onBack?.()) close();
   }
 
+  function requestBack() {
+    if (Platform.OS === 'android' && isKeyboardVisible()) {
+      Keyboard.dismiss();
+      return;
+    }
+    requestClose();
+  }
+
   const pan = Gesture.Pan()
     .enabled(!popover && !fullWidth && !preventDismiss && (!reduced || anySheet))
     .activeOffsetX(kind === 'drawer' ? [-10, 10] : [-10000, 10000])
@@ -233,7 +241,7 @@ function GestureOverlay({ kind, onClose, onBack, fullWidth = false, sheetHeader,
   if (embedded) return <View style={StyleSheet.absoluteFill}>{contents}</View>;
 
   return (
-    <Modal visible transparent animationType="none" statusBarTranslucent navigationBarTranslucent onRequestClose={requestClose}>
+    <Modal visible transparent animationType="none" statusBarTranslucent navigationBarTranslucent onRequestClose={requestBack}>
       <GestureHandlerRootView style={styles.root}>
         <KeyboardViewport enabled={kind === 'drawer' || fullSheet || dialog || keyboardAware} shrink>
           {contents}

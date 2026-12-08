@@ -834,7 +834,7 @@ function ChatSession({ welcomePrompt }: { welcomePrompt: string | null }) {
         const now = Date.now();
         snapshot.answer = answer;
         snapshot.answeredAt ??= now;
-        if (now - lastPaint >= 40) {
+        if (now - lastPaint >= 90) {
           lastPaint = now;
           reveal.write({ ...snapshot });
         }
@@ -916,7 +916,7 @@ function ChatSession({ welcomePrompt }: { welcomePrompt: string | null }) {
             snapshot.answeredAt ??= now;
             resetIdleTimeout();
             if (revisionSkill && (snapshot.answer.length < 48 || isSkillCommandOnly(snapshot.answer, revisionSkill))) return;
-            if (now - lastPaint >= 40) {
+            if (now - lastPaint >= 90) {
               lastPaint = now;
               reveal.write({ ...snapshot });
             }
@@ -1440,7 +1440,7 @@ function ChatSession({ welcomePrompt }: { welcomePrompt: string | null }) {
                   {(turn.answer || !turn.failed) && (
                     <View style={styles.reply} onLayout={({ nativeEvent: { layout } }) => replyOffsets.current.set(turn.id, layout.y)}>
                       {turn.answer ? <MarkdownReply content={turn.answer} format={replyFormat(turn, turns[index - 1])}
-                        showArtifacts={!turn.generating && !turn.failed && !turn.stopped} />
+                        streaming={turn.generating} showArtifacts={!turn.generating && !turn.failed && !turn.stopped} />
                         : turn.stopped ? <Label kind="response">Reply stopped.</Label>
                           : turn.activity?.at(-1)?.title === compactingContext && turn.activity.at(-1)?.status === 'running'
                             ? <ReplyThinking label="Compacting context…" detail="This may take a moment." />
