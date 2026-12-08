@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { conversationMemory, conversationMemoryTurns, memoryInstructions, relevantMemories } from '../src/memory.ts';
+import { changeMemoryFile, conversationMemory, conversationMemoryTurns, memoryCategory, memoryChangeRequest, memoryInstructions,
+  newMemoryFile, relevantMemories, rememberFacts, shouldArchiveConversation } from '../src/memory.ts';
+import { summarizeModelActivity } from '../src/model-activity.ts';
 import { answerWithOutline, planLargeRequest, stopReplySteps, taskOutlinePrompt } from '../src/reply-work.ts';
 
 test('memory surfaces matching facts and standing reply preferences within the request budget', () => {
@@ -51,6 +53,43 @@ test('planning targets deliverable requests and carries a bounded checklist into
   assert.match(taskOutlinePrompt(request), /public checklist/);
   const longOutline = 'x'.repeat(900);
   assert.equal(answerWithOutline(request, longOutline).match(/x+/g).at(-1).length, 700);
+});
+
+test('memory learns categorized facts, combines turns, and recalls current details without stale values', () => {
+  const seed = rememberFacts("I'm building Lumen, an offline chat app. Jan is my teammate. For frontend work, I prefer React.", [], '', new Set(), 1);
+  assert.deepEqual(seed.files.map(memoryCategory), ['area', 'person', 'topic']);
+  const next = rememberFacts("Lumen uses React Native. Lumen's deadline moved to Friday. Jan now handles QA.", seed.files, '', new Set(), 2);
+  const correction = rememberFacts('Its deadline moved to Monday. We added swipe gestures.', next.files, 'Lumen uses React Native.', new Set(), 3);
+  const project = correction.files[0];
+  assert.equal(project.id, seed.files[0].id);
+  assert.match(project.content, /React Native[\s\S]+deadline: Monday[\s\S]+swipe gestures/);
+  assert.doesNotMatch(project.content, /Friday/);
+  assert.match(next.files[1].content, /teammate[\s\S]+handles QA/);
+  assert.equal(rememberFacts('Lumen uses React Native.', [project]).files.length, 0);
+  assert.equal(rememberFacts('Lumen uses Svelte.', [], '', new Set([project.id])).files.length, 0);
+  assert.equal(rememberFacts('Lumen uses Svelte.', [project], '', new Set(), 2).files.length, 0);
+  assert.equal(rememberFacts('Its deadline moved to Monday.', []), undefined);
+  assert.equal(rememberFacts('My password is a private code.', seed.files), undefined);
+  assert.deepEqual(relevantMemories('When do flowers bloom?', seed.files, 800), []);
+  assert.match(relevantMemories('What is the Lumen deadline?', [project], 800)[0].content, /Monday/);
+  assert.equal(shouldArchiveConversation('What is the Lumen deadline?', [project]), false);
+  assert.equal(shouldArchiveConversation('How do binary number conversions work?', [project]), true);
+  assert.equal(memoryChangeRequest('Forget Jan', next.files).title, 'Jan');
+  assert.equal(changeMemoryFile(project, 'move to Topics').category, 'topic');
+  assert.equal(newMemoryFile('Person: Jan\nTeam lead').content, 'Team lead');
+  assert.equal(conversationMemoryTurns([{ prompt: 'This was paused.', answer: 'Paused.', memorySkipped: true }]).length, 0);
+});
+
+test('model usage groups by provider and model and counts only reported tokens', () => {
+  const entry = { provider: 'groq', model: 'Model A', kind: 'reply', status: 'completed', startedAt: 10, durationMs: 40 };
+  const summary = summarizeModelActivity([
+    { ...entry, tokens: 14 }, { ...entry, status: 'failed' }, { ...entry, kind: 'context', tokens: 20 },
+    { ...entry, provider: 'local' },
+  ]);
+  assert.deepEqual(summary, [
+    { provider: 'groq', model: 'Model A', requests: 3, completed: 2, tokens: 34 },
+    { provider: 'local', model: 'Model A', requests: 1, completed: 1 },
+  ]);
 });
 
 test('stopping a reply keeps completed activity and marks the outstanding step', () => {

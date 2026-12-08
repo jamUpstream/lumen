@@ -2,18 +2,13 @@ import { Directory, File, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import { Platform } from 'react-native';
 import type { ArtifactFile, ArtifactSaveResult } from './artifact-file';
+import { pickExportDirectory } from './export-directory';
 
 let shareSequence = 0;
 
 export async function saveArtifact({ name, source, mimeType }: ArtifactFile): Promise<ArtifactSaveResult | undefined> {
-  let directory: Directory;
-  try {
-    directory = await Directory.pickDirectoryAsync();
-  } catch (error) {
-    const code = (error as { code?: string } | null)?.code;
-    if (code === 'ERR_PICKER_CANCELLED' || code === 'ERR_FILE_PICKING_CANCELLED') return;
-    throw error;
-  }
+  const directory = await pickExportDirectory(Directory.pickDirectoryAsync);
+  if (!directory) return;
   // Keep .md intact with Android document providers that do not map text/markdown to an extension.
   const output = directory.createFile(name, Platform.OS === 'android' && mimeType === 'text/markdown' ? 'application/octet-stream' : mimeType);
   try {

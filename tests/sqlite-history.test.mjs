@@ -123,9 +123,9 @@ test('version 2 adds editable memory files independently of existing chats', asy
     await db.execAsync('ALTER TABLE threads DROP COLUMN project_id; DROP TABLE projects; DROP TABLE memory_files; PRAGMA user_version = 2;');
     await initializeChatDatabase(db);
     assert.deepEqual(await readDatabaseMemory(db), []);
-    const note = { id: 'memory', title: 'Build defaults', content: 'Use TypeScript.', updatedAt: 2 };
+    const note = { id: 'memory', title: 'Build defaults', content: 'Use TypeScript.', updatedAt: 2, category: 'topic' };
     await saveDatabaseMemory(db, note);
-    const updated = { ...note, content: 'Use Expo.', updatedAt: 3 };
+    const updated = { ...note, content: 'Use Expo.', updatedAt: 3, category: 'area' };
     await saveDatabaseMemory(db, updated);
     assert.deepEqual((await readDatabaseMemory(db)).map((file) => ({ ...file })), [updated]);
     await deleteDatabaseMemory(db, note.id);
@@ -144,12 +144,30 @@ test('version 3 keeps memory and settings when adding offline model records', as
     const note = { id: 'memory', title: 'Build defaults', content: 'Use Expo.', updatedAt: 2 };
     await saveDatabaseMemory(db, note);
     await writeDatabasePreferences(db, { mode: 'Offline only' });
-    await db.execAsync('ALTER TABLE threads DROP COLUMN project_id; DROP TABLE projects; DROP TABLE offline_models; PRAGMA user_version = 3;');
+    await db.execAsync('ALTER TABLE threads DROP COLUMN project_id; DROP TABLE projects; DROP TABLE offline_models; ALTER TABLE memory_files DROP COLUMN category; PRAGMA user_version = 3;');
     await initializeChatDatabase(db);
-    assert.equal((await db.getFirstAsync('PRAGMA user_version')).user_version, 5);
+    assert.equal((await db.getFirstAsync('PRAGMA user_version')).user_version, 6);
     assert.equal((await readDatabaseMemory(db))[0].content, note.content);
     assert.deepEqual(await readDatabasePreferences(db), { mode: 'Offline only' });
     assert.deepEqual(await db.getAllAsync('SELECT data FROM offline_models'), []);
+  } finally {
+    db.close();
+  }
+});
+
+test('upgrading the existing version 5 database preserves legacy memory and accepts categorized edits', async () => {
+  const db = connect(':memory:');
+  try {
+    await initializeChatDatabase(db);
+    await db.execAsync('ALTER TABLE memory_files DROP COLUMN category; PRAGMA user_version = 5;');
+    await db.runAsync('INSERT INTO memory_files (id, title, content, updated_at) VALUES (?, ?, ?, ?)',
+      'legacy', 'Release work', 'Use the Android signing key.', 1);
+    await initializeChatDatabase(db);
+    assert.deepEqual({ ...(await readDatabaseMemory(db))[0] }, {
+      id: 'legacy', title: 'Release work', content: 'Use the Android signing key.', updatedAt: 1, category: null,
+    });
+    await saveDatabaseMemory(db, { id: 'legacy', title: 'Release work', content: 'Keep release signing consistent.', updatedAt: 2, category: 'area' });
+    assert.equal((await readDatabaseMemory(db))[0].category, 'area');
   } finally {
     db.close();
   }
@@ -163,7 +181,7 @@ test('version 4 migrates chats into a workspace and deleting a project keeps its
     await initializeChatDatabase(db);
     const chat = { id: 'chat', title: 'Seed catalog', updatedAt: 1, turns: [{ id: 'turn', prompt: 'Keep this chat' }] };
     await writeDatabaseHistory(db, [], [chat]);
-    await db.execAsync('ALTER TABLE threads DROP COLUMN project_id; DROP TABLE projects; PRAGMA user_version = 4;');
+    await db.execAsync('ALTER TABLE threads DROP COLUMN project_id; DROP TABLE projects; ALTER TABLE memory_files DROP COLUMN category; PRAGMA user_version = 4;');
     await initializeChatDatabase(db);
     const history = await readDatabaseHistory(db);
     assert.equal(history[0].projectId, undefined);

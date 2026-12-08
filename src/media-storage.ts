@@ -1,5 +1,6 @@
 import { Directory, File, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
+import { pickExportDirectory } from './export-directory';
 
 const folder = () => new Directory(Paths.document, 'lumen-media');
 const mediaFile = (id: string, extension: string) => new File(folder(), `${id}.${extension}`);
@@ -36,13 +37,8 @@ export async function clearMedia() {
 }
 
 export async function saveImage(id: string, extension: string, mimeType: string) {
-  let destination: Directory;
-  try {
-    destination = await Directory.pickDirectoryAsync();
-  } catch (error) {
-    if (['ERR_PICKER_CANCELLED', 'ERR_FILE_PICKING_CANCELLED'].includes((error as { code?: string })?.code ?? '')) return false;
-    throw error;
-  }
+  const destination = await pickExportDirectory(Directory.pickDirectoryAsync);
+  if (!destination) return false;
   const output = destination.createFile(`lumen-${id}.${extension}`, mimeType);
   try {
     await output.write(await readMedia(id, extension));

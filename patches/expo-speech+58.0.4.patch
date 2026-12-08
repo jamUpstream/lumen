@@ -1,8 +1,8 @@
 diff --git a/node_modules/expo-speech/android/src/main/java/expo/modules/speech/SpeechModule.kt b/node_modules/expo-speech/android/src/main/java/expo/modules/speech/SpeechModule.kt
-index af958a5..96434fa 100644
+index af958a5..32720d9 100644
 --- a/node_modules/expo-speech/android/src/main/java/expo/modules/speech/SpeechModule.kt
 +++ b/node_modules/expo-speech/android/src/main/java/expo/modules/speech/SpeechModule.kt
-@@ -109,28 +109,32 @@ class SpeechModule : Module() {
+@@ -109,28 +109,35 @@ class SpeechModule : Module() {
      options.pitch?.let(textToSpeech::setPitch)
      options.rate?.let(textToSpeech::setSpeechRate)
  
@@ -21,10 +21,13 @@ index af958a5..96434fa 100644
 +    if (voiceName != null) {
 +      // setLanguage loads the engine's default voice. An explicit voice already includes its locale.
 +      val voice = textToSpeech.voices?.firstOrNull { it.name == voiceName }
-+      if (voice == null || textToSpeech.setVoice(voice) != TextToSpeech.SUCCESS || textToSpeech.voice?.name != voiceName) {
++      if (voice == null || voice.features?.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED) == true ||
++        textToSpeech.setVoice(voice) != TextToSpeech.SUCCESS || textToSpeech.voice?.name != voiceName) {
 +        sendEvent(speakingErrorEvent, idToMap(id).apply { putString("error", "selected_voice_unavailable") })
 +        return
 +      }
++    } else if (options.language == null && textToSpeech.defaultVoice?.let { textToSpeech.setVoice(it) } == TextToSpeech.SUCCESS) {
++      // The engine's default may differ from the default voice of the device display language.
 +    } else {
 +      textToSpeech.language = options.language?.let {
 +        try {
@@ -55,7 +58,7 @@ index af958a5..96434fa 100644
      }
  
      val params = Bundle().apply {
-@@ -140,12 +144,13 @@ class SpeechModule : Module() {
+@@ -140,12 +147,13 @@ class SpeechModule : Module() {
        }
      }
  
@@ -70,3 +73,16 @@ index af958a5..96434fa 100644
    }
  
    // TextToSpeech object related code
+@@ -182,6 +190,12 @@ class SpeechModule : Module() {
+             override fun onError(utteranceId: String) {
+               sendEvent(speakingErrorEvent, idToMap(utteranceId))
+             }
++
++            override fun onError(utteranceId: String, errorCode: Int) {
++              sendEvent(speakingErrorEvent, idToMap(utteranceId).apply {
++                if (errorCode == TextToSpeech.ERROR_NOT_INSTALLED_YET) putString("error", "selected_voice_unavailable")
++              })
++            }
+           })
+           for ((id, text, options) in delayedUtterances) {
+             speakOut(id, text, options)

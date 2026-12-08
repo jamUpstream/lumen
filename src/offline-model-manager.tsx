@@ -55,11 +55,11 @@ export function ReplyAlerts() {
 
 export function ModelManager({ onUseModel }: { onUseModel?: (model: LocalChatModel) => void } = {}) {
   const router = useRouter();
-  const { colors, preferences, simulatedOffline, localModels, update, setModel, select } = useLumen();
+  const { colors, preferences, networkOffline, localModels, update, setModel, select } = useLumen();
   const showToast = useToast();
   const { ram, storage, recommended } = deviceModels();
   const [removing, setRemoving] = useState<OfflineModel>();
-  const offline = preferences.mode === 'Offline only' || simulatedOffline;
+  const offline = preferences.mode === 'Offline only' || networkOffline;
   useErrorToast(localModels.loadFailed ? 'Lumen couldn’t open offline model storage.' : undefined);
 
   return (
@@ -72,7 +72,7 @@ export function ModelManager({ onUseModel }: { onUseModel?: (model: LocalChatMod
       {!modelPreview && <Notice icon="check">{storage !== null && storage < recommended.minStorage
         ? 'Free up storage before installing ' + recommended.tier + '.'
         : recommended.tier + ' is recommended for this phone.'}</Notice>}
-      {offline && <Notice icon="offline">Downloads are paused while offline mode is on.</Notice>}
+      {offline && <Notice icon="offline">{networkOffline ? 'Model downloads need an internet connection.' : 'Switch to Auto or Online only to download models.'}</Notice>}
       {!localModels.ready && (localModels.loadFailed
         ? <Pill label="Retry" onPress={() => { void localModels.load(); }} />
         : <Label muted>Checking offline models…</Label>)}

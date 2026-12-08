@@ -14,7 +14,7 @@ const speeds = Object.keys(rates) as (keyof typeof rates)[];
 const voiceSources = ['Device', 'Online'] as const;
 
 export function VoiceSettings() {
-  const { colors, onlineKeys, preferences, simulatedOffline, update } = useLumen();
+  const { colors, onlineKeys, preferences, networkOffline, update } = useLumen();
   const showToast = useToast();
   const bottom = useSheetBottomInset();
   const [voices, setVoices] = useState<Voice[]>([]);
@@ -23,9 +23,9 @@ export function VoiceSettings() {
   const [playing, setPlaying] = useState<string | null>(null);
   const selected = voices.find(({ identifier }) => identifier === preferences.voiceId);
   const online = onlineReplyVoice(preferences.voiceId);
-  const selectedId = (online || selected) ? preferences.voiceId : '';
-  const selectedName = online?.name ?? (selected ? deviceVoiceDetails(selected).name : 'System default');
-  const geminiKey = preferences.mode !== 'Offline only' && !simulatedOffline ? onlineKeys.gemini ?? undefined : undefined;
+  const selectedId = preferences.voiceId;
+  const selectedName = online?.name ?? (selected ? deviceVoiceDetails(selected).name : selectedId ? 'Selected device voice' : 'System default');
+  const geminiKey = preferences.mode !== 'Offline only' && !networkOffline ? onlineKeys.gemini ?? undefined : undefined;
   const speed = speeds.find((choice) => rates[choice] === preferences.voiceRate) ?? 'Normal';
 
   useEffect(() => {
@@ -86,7 +86,7 @@ export function VoiceSettings() {
       <Label muted>Microphone input</Label>
       <View style={[styles.card, { backgroundColor: colors.card }]}>
         <ToggleRow icon="mic" label="Gemini transcription"
-          description={onlineKeys.gemini ? 'Send chat recordings to Gemini for transcription. Offline and Incognito chats use the device recognizer.'
+          description={onlineKeys.gemini ? 'Use Gemini for dictation in chat and Memory files. Offline and Incognito use the device recognizer.'
             : 'Connect a Gemini key under Bring your own key to use online transcription.'}
           value={preferences.geminiVoiceInput && !!onlineKeys.gemini} onValueChange={(geminiVoiceInput) => {
             if (onlineKeys.gemini) void update({ geminiVoiceInput });

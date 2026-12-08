@@ -1,14 +1,13 @@
 import { requireOptionalNativeModule } from 'expo';
 import { useEffect, useRef, useState } from 'react';
 import { AppState, Platform, StyleSheet, View } from 'react-native';
-import Animated, {
-  cancelAnimation, Easing, FadeIn, type SharedValue, useAnimatedStyle, useReducedMotion, useSharedValue, withRepeat, withTiming,
-} from 'react-native-reanimated';
+import Animated, { FadeIn, useReducedMotion } from 'react-native-reanimated';
 import { GeminiDictation, geminiRecordingAvailable } from './gemini-dictation';
 import { type Turn, useLumen } from './state';
 import { useToast } from './toast-state';
 import { Action, Icon, IconButton, Label } from './ui';
 import { speakReply, stopSpeaking } from './voice-output';
+import { VoiceWaveform } from './voice-waveform';
 
 const enter = FadeIn.duration(160);
 const speechRecognition = Platform.OS === 'web' || requireOptionalNativeModule('ExpoSpeechRecognition')
@@ -17,34 +16,10 @@ const systemSpeech = Platform.OS === 'android' && requireOptionalNativeModule('E
   ? require('expo-intent-launcher') as typeof import('expo-intent-launcher') : undefined;
 export const dictationAvailable = !!speechRecognition;
 
-function WaveBar({ phase, index, color }: { phase: SharedValue<number>; index: number; color: string }) {
-  const motion = useAnimatedStyle(() => {
-    const angle = phase.get() * 2 * Math.PI;
-    const peak = (1 + Math.sin(angle * 2 - index * 0.63)) / 2;
-    const envelope = (1 + Math.sin(angle - index * 0.28)) / 2;
-    return { transform: [{ scaleY: 0.16 + peak * peak * (0.28 + envelope * 0.56) }] };
-  });
-  return <Animated.View style={[styles.waveBar, { backgroundColor: color }, motion]} />;
-}
-
-function PreviewWaveform({ testID }: { testID: string }) {
-  const { colors } = useLumen();
-  const reduced = useReducedMotion();
-  const phase = useSharedValue(0);
-  const [barCount, setBarCount] = useState(24);
-
-  useEffect(() => {
-    if (reduced) return;
-    phase.set(withRepeat(withTiming(1, { duration: 1400, easing: Easing.linear }), -1));
-    return () => cancelAnimation(phase);
-  }, [phase, reduced]);
-
-  return (
-    <View testID={testID} aria-hidden style={styles.waveform}
-      onLayout={({ nativeEvent: { layout } }) => setBarCount(Math.max(1, Math.floor(layout.width / 6)))}>
-      {Array.from({ length: barCount }, (_, index) => <WaveBar key={index} phase={phase} index={index} color={colors.ink} />)}
-    </View>
-  );
+export function useGeminiDictationKey(offlineOnly: boolean) {
+  const { onlineKeys, preferences } = useLumen();
+  return preferences.geminiVoiceInput && geminiRecordingAvailable && !offlineOnly
+    ? onlineKeys.gemini ?? undefined : undefined;
 }
 
 export function appendDictation(draft: string, transcript: string) {
@@ -227,7 +202,7 @@ function ActiveDictationInput({ offlineOnly, cancel, finish, recognition }: Dict
             : phase === 'finishing' ? 'Transcribing…' : 'Listening…'}
         </Label>
         {!!transcript && <Label numberOfLines={2}>{transcript}</Label>}
-        {!transcript && phase === 'listening' && <PreviewWaveform testID="dictation-waveform" />}
+        {phase === 'listening' && <VoiceWaveform testID="dictation-waveform" />}
       </View>
       <Action label="Stop dictation" onPress={stop} disabled={phase !== 'listening'} containerStyle={styles.controlTarget}
         style={[styles.stopControl, { backgroundColor: colors.button }]}>
@@ -317,8 +292,6 @@ export function ChatVoicePanel({ attach, pickModel, end, active, offlineOnly, wa
 const styles = StyleSheet.create({
   dictation: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 5 },
   dictationStatus: { flex: 1, minWidth: 0, gap: 3, paddingVertical: 5 },
-  waveform: { height: 20, alignItems: 'center', justifyContent: 'space-between', flexDirection: 'row', overflow: 'hidden' },
-  waveBar: { width: 3, height: 20, borderRadius: 2 },
   controlTarget: { minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
   stopControl: { width: 36, height: 36, minHeight: 36, borderRadius: 18 },
   stopGlyph: { width: 12, height: 12, borderRadius: 3 },

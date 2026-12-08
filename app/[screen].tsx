@@ -1,17 +1,21 @@
-import { useLocalSearchParams, useRouter } from 'expo-router';
-import { type PropsWithChildren, useState } from 'react';
-import { Keyboard, type LayoutChangeEvent, StyleSheet, View } from 'react-native';
+import { useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
+import { type PropsWithChildren, useCallback, useState } from 'react';
+import { Keyboard, type LayoutChangeEvent, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { GestureDetector } from 'react-native-gesture-handler';
 import Animated, { useAnimatedStyle, useSharedValue } from 'react-native-reanimated';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Path, Rect } from 'react-native-svg';
 import appConfig from '../app.json';
 import { ChatOverlay, type Destination } from '../src/chat-overlays';
 import { ChatSearch } from '../src/chat-search';
 import { CloudflareConnection } from '../src/cloudflare-connection';
+import { useDrawerSwipe } from '../src/drawer-swipe';
 import { isOnlineProvider, onlineProviderNames, type OnlineProvider } from '../src/groq';
 import { OnlineConnection, ProviderConnections, type KeyProvider } from '../src/online-connection';
 import { KeyboardViewport } from '../src/keyboard';
 import { ImageGallery } from '../src/image-gallery';
 import { ModelRoutingOptions } from '../src/model-preference-options';
+import { ModelUsagePage } from '../src/model-usage-page';
 import { ModelDownloadAlerts, ModelManager, ReplyAlerts } from '../src/offline-model-manager';
 import { Overlay, type OverlayKind } from '../src/overlay';
 import { legalPages, ModelLicenses, PrivacyOverview, PrivacyPolicy, TermsPage } from '../src/privacy-pages';
@@ -27,13 +31,16 @@ import { Action, AppBarTitle, Frame, Header, IconButton, Label, Notice, PageScro
 const titles: Record<Destination, string> = {
   settings: 'Settings', search: 'Search', models: 'Offline models', projects: 'Projects',
   images: 'Images', voice: 'Voice and dictation', byok: 'Bring your own key', online: 'Groq connection', notifications: 'Notifications', privacy: 'Privacy',
-  'privacy-policy': 'Privacy policy', terms: 'Terms', 'model-licenses': 'Model licenses',
+  'privacy-policy': 'Privacy policy', terms: 'Terms', 'model-licenses': 'Model licenses', 'model-usage': 'Model usage',
   capabilities: 'Capabilities', skills: 'Skills', openrouter: 'OpenRouter connection', gemini: 'Gemini connection', cloudflare: 'Cloudflare connection',
 };
 const providerDestinations: Record<KeyProvider, Destination> = { groq: 'online', openrouter: 'openrouter', gemini: 'gemini', cloudflare: 'cloudflare' };
 export default function Screen() {
   const { screen, project: projectId } = useLocalSearchParams<{ screen: Destination; project?: string }>();
   const router = useRouter();
+  const focused = useIsFocused();
+  const { width, height } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
   const { colors, selectChat, projects } = useLumen();
   const [overlay, setOverlay] = useState<OverlayKind | 'routing' | null>(null);
   const { scrollY, measureTitle, collapseStyle, onScroll } = useCollapsingTitle();
@@ -42,6 +49,14 @@ export default function Screen() {
   const isProjects = screen === 'projects';
   const project = isProjects ? projects.find(({ id }) => id === projectId) : undefined;
   const hasMenu = isSettings || (isProjects && !project);
+  const allowsDrawer = hasMenu || screen === 'images' || screen === 'models';
+  const openDrawer = useCallback(() => setOverlay((current) => current ?? 'drawer'), []);
+  const closeDrawer = useCallback(() => setOverlay((current) => current === 'drawer' ? null : current), []);
+  const drawer = useDrawerSwipe({
+    width, top: insets.top + 58, bottom: height - insets.bottom - 12,
+    enabled: focused && allowsDrawer && (!overlay || overlay === 'drawer'),
+    open: openDrawer, close: closeDrawer,
+  });
   const title = project?.name ?? titles[screen] ?? 'Unavailable';
   const provider = screen === 'online' ? 'groq' : isOnlineProvider(screen) ? screen : undefined;
 
@@ -80,39 +95,49 @@ export default function Screen() {
 
   if (screen === 'search') return <ChatSearch close={back} open={openChat} />;
 
+  const page = (
+    <Frame header={(
+      <Header>
+        <IconButton icon={hasMenu ? 'menu' : 'back'} label={hasMenu ? 'Open menu' : 'Back'} onPress={hasMenu ? drawer.reveal : back} />
+        <AppBarTitle collapseStyle={collapseStyle}>{title}</AppBarTitle>
+        {isSettings && <IconButton icon="info" label="About Lumen" onPress={() => setOverlay('info')} />}
+      </Header>
+    )}>
+      <Animated.View style={[styles.fill, isSettings && [styles.settingsViewport, sectionClip]]}>
+        <PageScroll onScroll={onScroll} contentContainerStyle={[isSettings && styles.settingsContent, isProjects && styles.projectContent]}>
+          {!isProjects && <Label kind="title" accessibilityRole="header" style={styles.pageTitle} onLayout={measureTitle}>{title}</Label>}
+          {isSettings && <Settings go={go} onModelRouting={() => setOverlay('routing')} trackSection={trackSection} />}
+          {screen === 'capabilities' && <Capabilities openSkills={() => go('skills')} trackSection={trackSection} />}
+          {screen === 'skills' && <SkillsLibrary />}
+          {screen === 'models' && <ModelManager />}
+          {isProjects && <ProjectPage project={project} openChat={openChat} onDeleted={back} onTitleLayout={measureTitle}
+            openProject={(id) => router.push({ pathname: '/[screen]', params: { screen: 'projects', project: id } })} />}
+          {screen === 'images' && <ImageGallery openChat={() => openChat(null)} openConnection={() => go('cloudflare')} />}
+          {provider && <OnlineConnection provider={provider} />}
+          {screen === 'cloudflare' && <CloudflareConnection />}
+          {screen === 'byok' && <ProviderConnections onSelect={(choice) => go(providerDestinations[choice])} />}
+          {screen === 'notifications' && <><ReplyAlerts /><ModelDownloadAlerts /></>}
+          {screen === 'privacy' && <PrivacyOverview go={go} />}
+          {screen === 'privacy-policy' && <PrivacyPolicy />}
+          {screen === 'terms' && <TermsPage />}
+          {screen === 'model-licenses' && <ModelLicenses />}
+          {screen === 'model-usage' && <ModelUsagePage />}
+          {screen === 'voice' && <VoiceSettings />}
+          {!screen || !(screen in titles) ? <Notice icon="info">This screen is unavailable.</Notice> : null}
+        </PageScroll>
+      </Animated.View>
+    </Frame>
+  );
+
   return (
     <View style={[styles.fill, { backgroundColor: colors.bar }]}>
       <KeyboardViewport enabled={!!provider || screen === 'cloudflare'}>
-        <Frame header={(
-          <Header>
-            <IconButton icon={hasMenu ? 'menu' : 'back'} label={hasMenu ? 'Open menu' : 'Back'} onPress={hasMenu ? () => setOverlay('drawer') : back} />
-            <AppBarTitle collapseStyle={collapseStyle}>{title}</AppBarTitle>
-            {isSettings && <IconButton icon="info" label="About Lumen" onPress={() => setOverlay('info')} />}
-          </Header>
-        )}>
-          <Animated.View style={[styles.fill, isSettings && [styles.settingsViewport, sectionClip]]}>
-            <PageScroll onScroll={onScroll} contentContainerStyle={[isSettings && styles.settingsContent, isProjects && styles.projectContent]}>
-              {!isProjects && <Label kind="title" accessibilityRole="header" style={styles.pageTitle} onLayout={measureTitle}>{title}</Label>}
-              {isSettings && <Settings go={go} onModelRouting={() => setOverlay('routing')} trackSection={trackSection} />}
-              {screen === 'capabilities' && <Capabilities openSkills={() => go('skills')} trackSection={trackSection} />}
-              {screen === 'skills' && <SkillsLibrary />}
-              {screen === 'models' && <ModelManager />}
-              {isProjects && <ProjectPage project={project} openChat={openChat} onDeleted={back} onTitleLayout={measureTitle}
-                openProject={(id) => router.push({ pathname: '/[screen]', params: { screen: 'projects', project: id } })} />}
-              {screen === 'images' && <ImageGallery openChat={() => openChat(null)} openConnection={() => go('cloudflare')} />}
-              {provider && <OnlineConnection provider={provider} />}
-              {screen === 'cloudflare' && <CloudflareConnection />}
-              {screen === 'byok' && <ProviderConnections onSelect={(choice) => go(providerDestinations[choice])} />}
-              {screen === 'notifications' && <><ReplyAlerts /><ModelDownloadAlerts /></>}
-              {screen === 'privacy' && <PrivacyOverview go={go} />}
-              {screen === 'privacy-policy' && <PrivacyPolicy />}
-              {screen === 'terms' && <TermsPage />}
-              {screen === 'model-licenses' && <ModelLicenses />}
-              {screen === 'voice' && <VoiceSettings />}
-              {!screen || !(screen in titles) ? <Notice icon="info">This screen is unavailable.</Notice> : null}
-            </PageScroll>
-          </Animated.View>
-        </Frame>
+        {allowsDrawer ? <GestureDetector gesture={drawer.gesture} touchAction="pan-y" userSelect="auto" enableContextMenu>
+          <View collapsable={false} style={styles.fill}
+            accessibilityElementsHidden={overlay === 'drawer'} importantForAccessibility={overlay === 'drawer' ? 'no-hide-descendants' : 'auto'}>
+            {page}
+          </View>
+        </GestureDetector> : page}
       </KeyboardViewport>
       {overlay === 'info' && <SettingsInfo close={() => setOverlay(null)} go={go} />}
       {overlay === 'routing' && <Overlay kind="sheet" scrollableSheet compactSheet onClose={() => setOverlay(null)}
@@ -121,6 +146,7 @@ export default function Screen() {
       </Overlay>}
       {overlay && overlay !== 'info' && overlay !== 'routing' && <ChatOverlay
         kind={overlay}
+        drawerProgress={overlay === 'drawer' ? drawer.progress : undefined}
         onClose={() => setOverlay(null)}
         go={go}
         newChat={() => openChat(null)}
@@ -164,7 +190,7 @@ function Capabilities({ openSkills, trackSection }: { openSkills: () => void; tr
         <Row icon="spark" label="Skills" onPress={openSkills} />
       </View>
       <Group title="Memory" onLayout={(event) => trackSection('Memory', event)}>
-        <ToggleRow label="Generate memory from chats" description="Save a short note from each regular chat on this device and use it in related conversations. Incognito skips memory."
+        <ToggleRow label="Generate memory from chats" description="Learn useful details as you chat and use them in related conversations. Incognito skips memory."
           value={preferences.generateMemory} onValueChange={(generateMemory) => {
             void update({ generateMemory }, 'Could not save the memory setting.');
           }} divider />
@@ -180,7 +206,7 @@ function Settings({ go, onModelRouting, trackSection }: {
   trackSection: (name: string, event: LayoutChangeEvent) => void;
 }) {
   const router = useRouter();
-  const { colors, displayName, preferences, update, select, simulatedOffline, setSimulatedOffline, onlineKeys, imageConnection, localModels, resetApp } = useLumen();
+  const { colors, displayName, preferences, update, select, onlineKeys, imageConnection, localModels, resetApp } = useLumen();
   const [resetStep, setResetStep] = useState<'review' | 'final' | null>(null);
   const [resetting, setResetting] = useState(false);
   const showToast = useToast();
@@ -225,11 +251,11 @@ function Settings({ go, onModelRouting, trackSection }: {
       <Group title="App" onLayout={(event) => trackSection('App', event)}>
         <Row icon="download" label="Offline models" detail={localModels.ready ? Object.values(localModels.entries).filter((entry) => entry?.status === 'ready').length + ' ready' : undefined} onPress={() => go('models')} divider />
         <Row icon="route" label="Model routing" detail={preferences.mode} onPress={onModelRouting} divider />
+        <Row icon="usage" label="Model usage" onPress={() => go('model-usage')} divider />
         <Row icon="mic" label="Voice and dictation" onPress={() => go('voice')} divider />
         <ToggleRow icon="phone" label="Haptic feedback" value={preferences.haptics} onValueChange={(haptics) => {
           void update({ haptics });
         }} divider />
-        <ToggleRow icon="offline" label="Simulate no internet" value={simulatedOffline} onValueChange={setSimulatedOffline} />
       </Group>
       <Group title="Appearance" onLayout={(event) => trackSection('Appearance', event)}>
         <View style={styles.appearance}>

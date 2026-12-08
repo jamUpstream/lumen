@@ -84,8 +84,8 @@ export function deviceModels() {
   return { ram, storage, recommended };
 }
 
-export function previewModel(mode: RoutingMode, simulatedOffline: boolean, chosen: Model, text: string, installed?: LocalChatModel): Model {
-  if (mode === 'Offline only' || (mode === 'Auto' && simulatedOffline)) return localModel(chosen)?.choice ?? installed ?? light.choice;
+export function previewModel(mode: RoutingMode, networkOffline: boolean, chosen: Model, text: string, installed?: LocalChatModel): Model {
+  if (mode === 'Offline only' || (mode === 'Auto' && networkOffline)) return localModel(chosen)?.choice ?? installed ?? light.choice;
   if (chosen !== 'Auto' && !(mode === 'Online only' && localModel(chosen))) return chosen;
   return text.length > 180 || /\b(code|reason|debug)\b/i.test(text) ? 'GPT-OSS 120B' : 'GPT-OSS 20B';
 }

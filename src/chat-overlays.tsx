@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Keyboard, Platform, ScrollView, StyleSheet, TextInput, useWindowDimensions, View } from 'react-native';
+import type { SharedValue } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { AttachmentPicker } from './attachments';
 import { ConversationActions } from './conversation-overlays';
@@ -9,12 +10,13 @@ import { modelPreview } from './model-files';
 import { ImageModelOptions, ModelPreferenceOptions, ModelRoutingOptions } from './model-preference-options';
 import { localModel, modelChoices, moreOnlineModels } from './models';
 import { ModelManager } from './offline-model-manager';
+import { SidebarThreadSelection } from './sidebar-thread-selection';
 import { type Model, useLumen } from './state';
 import { interfaceType, reasoningEfforts } from './theme';
 import { ThreadSearchResults } from './thread-search';
 import { Action, Icon, IconButton, type IconName, Label, Row, SheetHeader } from './ui';
 
-export type Destination = 'settings' | 'search' | 'models' | 'projects' | 'images' | 'voice' | 'byok' | 'online' | 'openrouter' | 'gemini' | 'cloudflare' | 'notifications' | 'privacy' | 'privacy-policy' | 'terms' | 'model-licenses' | 'capabilities' | 'skills';
+export type Destination = 'settings' | 'search' | 'models' | 'projects' | 'images' | 'voice' | 'byok' | 'online' | 'openrouter' | 'gemini' | 'cloudflare' | 'notifications' | 'privacy' | 'privacy-policy' | 'terms' | 'model-licenses' | 'capabilities' | 'skills' | 'model-usage';
 
 const attachmentActions: ({ name: AttachmentPicker; icon: IconName; destination?: never } | { name: string; icon: IconName; destination: Destination })[] = [
   { name: 'Camera', icon: 'camera' },
@@ -24,7 +26,7 @@ const attachmentActions: ({ name: AttachmentPicker; icon: IconName; destination?
   { name: 'Offline models', icon: 'download', destination: 'models' },
 ];
 
-export function ChatOverlay({ kind, onClose, go, newChat, openThread, current, importSkill, attach, createImage, imagePicker = false }: {
+export function ChatOverlay({ kind, onClose, go, newChat, openThread, current, importSkill, attach, createImage, imagePicker = false, drawerProgress }: {
   kind: OverlayKind; onClose: () => void; go: (screen: Destination) => void;
   newChat: () => void; openThread: (id: string) => void;
   current?: Destination;
@@ -32,14 +34,17 @@ export function ChatOverlay({ kind, onClose, go, newChat, openThread, current, i
   attach?: (kind: AttachmentPicker) => void;
   createImage?: () => void;
   imagePicker?: boolean;
+  drawerProgress?: SharedValue<number>;
 }) {
-  const { colors, model, setModel, preferences, threads, update, select, onlineKeys, localModels, simulatedOffline, privateChat } = useLumen();
+  const { colors, model, setModel, preferences, threads, update, select, onlineKeys, localModels, networkOffline, privateChat } = useLumen();
   const { width } = useWindowDimensions();
   const { bottom } = useSafeAreaInsets();
   const [searching, setSearching] = useState(false);
   const [query, setQuery] = useState('');
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [titlesOnly, setTitlesOnly] = useState(false);
+  const [pinnedOnly, setPinnedOnly] = useState(false);
+  const [selecting, setSelecting] = useState(false);
   const [pickerPage, setPickerPage] = useState<'main' | 'effort' | 'routing' | 'more' | 'image'>(imagePicker ? 'image' : 'main');
   const pickerBack = !imagePicker && pickerPage !== 'main';
   const compactPicker = kind === 'sheet' && (pickerPage === 'effort' || pickerPage === 'routing' || pickerPage === 'image');
@@ -56,10 +61,15 @@ export function ChatOverlay({ kind, onClose, go, newChat, openThread, current, i
     Keyboard.dismiss();
     setSearching(false);
     setFiltersOpen(false);
+    setPinnedOnly(false);
     setQuery('');
   }
 
   function backWithinDrawer() {
+    if (selecting) {
+      setSelecting(false);
+      return true;
+    }
     if (actionTarget) {
       Keyboard.dismiss();
       setActionTarget(null);
@@ -77,9 +87,9 @@ export function ChatOverlay({ kind, onClose, go, newChat, openThread, current, i
   }
 
   return (
-    <Overlay kind={kind} scrollableSheet={kind === 'sheet'} compactSheet={compactPicker} backKeepsSheetOpen={pickerBack} onClose={onClose} onBack={kind === 'drawer' ? backWithinDrawer
+    <Overlay kind={kind} drawerProgress={drawerProgress} scrollableSheet={kind === 'sheet'} compactSheet={compactPicker} onClose={onClose} onBack={kind === 'drawer' ? backWithinDrawer
       : kind === 'sheet' && pickerBack ? () => { setPickerPage('main'); return true; } : undefined}
-      fullWidth={kind === 'drawer' && searching}
+      fullWidth={kind === 'drawer' && (searching || selecting)}
       foreground={kind === 'drawer' && actionTarget && actionThread && (
         <ConversationActions key={actionThread.id} thread={actionThread} onClose={() => setActionTarget(null)}
           anchor={actionTarget.anchor} />
@@ -89,6 +99,7 @@ export function ChatOverlay({ kind, onClose, go, newChat, openThread, current, i
         back={pickerBack ? () => setPickerPage('main') : undefined} /> : undefined}>
       {(close) => {
         if (kind === 'drawer') {
+          if (selecting) return <SidebarThreadSelection query={query} pinnedOnly={pinnedOnly} titlesOnly={titlesOnly} onExit={() => setSelecting(false)} />;
           return (
             <>
               {!searching && <View style={styles.drawerHeader}>
@@ -103,7 +114,8 @@ export function ChatOverlay({ kind, onClose, go, newChat, openThread, current, i
                   <Row label="Offline models" icon="download" rounded onPress={() => close(() => go('models'))} />
                 </View>}
                 <View>
-                  <ThreadSearchResults query={searching ? query : ''} selected separatePinned={!searching} titlesOnly={titlesOnly} actionId={actionTarget?.id}
+                  <ThreadSearchResults query={searching ? query : ''} selected separatePinned={!searching} pinnedOnly={searching && pinnedOnly}
+                    titlesOnly={titlesOnly} actionId={actionTarget?.id}
                     onActions={(thread, { top, bottom, right }, keepClear) => {
                       showSearchFilters(false);
                       setActionTarget({ id: thread.id, anchor: { top, bottom, right: Math.max(12, width - right), keepClear } });
@@ -114,10 +126,15 @@ export function ChatOverlay({ kind, onClose, go, newChat, openThread, current, i
               <View style={searching && styles.searchColumn}>
                 {searching && filtersOpen && (
                   <View style={[styles.searchFilters, { backgroundColor: colors.card, borderColor: colors.line }]}>
-                    <Row icon="chat" label="All matches" rounded selected={!titlesOnly} chevron={false}
-                      onPress={() => { setTitlesOnly(false); setFiltersOpen(false); }} />
-                    <Row icon="font" label="Chat titles only" rounded selected={titlesOnly} chevron={false}
-                      onPress={() => { setTitlesOnly(true); setFiltersOpen(false); }} />
+                    <Row icon="chat" label="All matches" rounded selected={!titlesOnly && !pinnedOnly} chevron={false}
+                      onPress={() => { setTitlesOnly(false); setPinnedOnly(false); setFiltersOpen(false); }} />
+                    <Row icon="pin" label="Pinned" rounded selected={pinnedOnly} chevron={false}
+                      onPress={() => { setPinnedOnly(true); setTitlesOnly(false); setFiltersOpen(false); }} />
+                    <Row icon="font" label="Chat titles only" rounded selected={titlesOnly} chevron={false} divider
+                      onPress={() => { setTitlesOnly(true); setPinnedOnly(false); setFiltersOpen(false); }} />
+                    <Row icon="check" label="Select" rounded chevron={false} onPress={() => {
+                      Keyboard.dismiss(); setFiltersOpen(false); setSelecting(true);
+                    }} />
                   </View>
                 )}
                 <View style={[styles.drawerFooter, { borderColor: colors.line }]}>
@@ -134,6 +151,9 @@ export function ChatOverlay({ kind, onClose, go, newChat, openThread, current, i
                           accessibilityLabel="Search chats in sidebar" placeholder="Search chats" placeholderTextColor={colors.muted}
                           autoFocus returnKeyType="search" value={query}
                           keyboardAppearance={colors.dark ? 'dark' : 'light'} selectionColor={colors.accent}
+                          onKeyPress={Platform.OS === 'web' && drawerProgress ? (event) => {
+                            if (event.nativeEvent.key === 'Escape') backWithinDrawer();
+                          } : undefined}
                           onSubmitEditing={Keyboard.dismiss}
                           onChangeText={(text) => { setQuery(text); setFiltersOpen(false); }}
                           style={[styles.searchInput, interfaceType(preferences.interfaceFont), { color: colors.ink }]}
@@ -178,7 +198,7 @@ export function ChatOverlay({ kind, onClose, go, newChat, openThread, current, i
           );
         }
 
-        const onlineAvailable = preferences.mode !== 'Offline only' && !simulatedOffline;
+        const onlineAvailable = preferences.mode !== 'Offline only' && !networkOffline;
         const visibleModels = [...modelChoices, ...moreOnlineModels.filter(({ name }) => name === model)].filter(({ badge }) =>
           preferences.mode === 'Online only' ? badge !== 'On phone' : onlineAvailable || badge !== 'Online');
         const effortAvailable = onlineAvailable && !localModel(model) && model !== openRouterModel &&
@@ -271,7 +291,7 @@ const styles = StyleSheet.create({
   filterButton: { width: 44, height: 44, padding: 0, borderRadius: 22 },
   searchField: { flex: 1, minWidth: 0, minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 10, borderRadius: 24 },
   searchInput: { flex: 1, minWidth: 0, minHeight: 44, fontSize: 15 },
-  searchFilters: { position: 'absolute', bottom: 60, left: 0, width: 185, borderWidth: 1, borderRadius: 10, padding: 4 },
+  searchFilters: { position: 'absolute', bottom: 60, left: 0, width: 208, maxWidth: '100%', borderWidth: 1, borderRadius: 15, padding: 4 },
   choices: { gap: 10, paddingHorizontal: 15, paddingTop: 3 },
   sheetList: { flex: 1, minHeight: 0 },
   choice: { flexDirection: 'row', justifyContent: 'flex-start', minHeight: 62, gap: 8, paddingHorizontal: 13, paddingVertical: 10 },

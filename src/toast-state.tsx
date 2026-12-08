@@ -10,11 +10,12 @@ export type ToastMessage = {
 type ShowToast = (text: string, tone?: ToastMessage['tone'], action?: ToastMessage['action']) => void;
 type ToastEntry = ToastMessage & { id: number };
 const ToastCommands = createContext<ShowToast>(() => {});
-type Host = { id: symbol; priority: number };
+type Host = { id: symbol; priority: number; bottom: number; inheritAnchor: boolean };
 const emptyStack: ToastEntry[] = [];
 const ToastDisplay = createContext<{
   messages: ToastEntry[];
   host?: Host;
+  anchor?: Host;
   register: (host: Host) => () => void;
   dismiss: (id: number) => void;
   setSwipePaused: (id: number, paused: boolean) => void;
@@ -43,6 +44,9 @@ export function ToastProvider({ children }: PropsWithChildren) {
   const host = hosts.reduce<Host | undefined>((front, candidate) => (
     !front || candidate.priority >= front.priority ? candidate : front
   ), undefined);
+  const anchor = hosts.reduce<Host | undefined>((base, candidate) => (
+    !candidate.inheritAnchor && (!base || candidate.priority >= base.priority) ? candidate : base
+  ), undefined);
   const front = messages[0];
   const canTimeOut = !!host && front?.id !== pausedId;
   useEffect(() => {
@@ -63,7 +67,7 @@ export function ToastProvider({ children }: PropsWithChildren) {
     };
   }, [front, canTimeOut, dismiss]);
 
-  const display = useMemo(() => ({ messages, host, register, dismiss, setSwipePaused }), [messages, host, register, dismiss, setSwipePaused]);
+  const display = useMemo(() => ({ messages, host, anchor, register, dismiss, setSwipePaused }), [messages, host, anchor, register, dismiss, setSwipePaused]);
 
   return <ToastCommands.Provider value={showToast}>
     <ToastDisplay.Provider value={display}>{children}</ToastDisplay.Provider>
@@ -81,14 +85,16 @@ export function useErrorToast(text?: string) {
   }, [showToast, text]);
 }
 
-export function useToastHost(priority: number, enabled: boolean) {
+export function useToastHost(priority: number, enabled: boolean, bottom: number, inheritAnchor: boolean, anchorInset: number) {
   const [id] = useState(() => Symbol());
   const display = useContext(ToastDisplay);
   const register = display?.register;
   useEffect(() => {
-    if (enabled) return register?.({ id, priority });
-  }, [enabled, id, priority, register]);
+    if (enabled) return register?.({ id, priority, bottom, inheritAnchor });
+  }, [enabled, id, priority, bottom, inheritAnchor, register]);
 
-  const messages = enabled && display?.host?.id === id ? display.messages : emptyStack;
-  return { messages, dismiss: display?.dismiss, setSwipePaused: display?.setSwipePaused };
+  const active = enabled && display?.host?.id === id;
+  const anchoredBottom = inheritAnchor && display?.anchor ? Math.max(0, display.anchor.bottom - anchorInset) : bottom;
+  return { active, bottom: anchoredBottom, messages: active ? display.messages : emptyStack,
+    dismiss: display?.dismiss, setSwipePaused: display?.setSwipePaused };
 }

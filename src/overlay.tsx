@@ -1,12 +1,13 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react';
-import { Keyboard, Modal, Platform, Pressable, requireNativeComponent, StyleSheet, UIManager, useWindowDimensions, View, type ViewProps } from 'react-native';
+import { BackHandler, Keyboard, Modal, Platform, Pressable, requireNativeComponent, StyleSheet, UIManager, useWindowDimensions, View, type ViewProps } from 'react-native';
 import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler';
 import Animated, {
-  cancelAnimation, Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withSpring, withTiming,
+  cancelAnimation, Easing, type SharedValue, useAnimatedStyle, useReducedMotion, useSharedValue, withSpring, withTiming,
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { FormSheet } from 'react-native-screens/experimental';
 import { scheduleOnRN } from 'react-native-worklets';
+import { sidebarWidth } from './drawer-swipe';
 import { isKeyboardVisible, KeyboardViewport } from './keyboard';
 import { useLumen } from './state';
 import { ToastViewport } from './toast';
@@ -22,6 +23,7 @@ type OverlayProps = {
   compactSheet?: boolean; sheetHeightFraction?: number;
   infoWidth?: number;
   backKeepsSheetOpen?: boolean;
+  drawerProgress?: SharedValue<number>;
 };
 
 const modelDetents = [0.8];
@@ -47,6 +49,7 @@ export function Overlay(props: OverlayProps) {
 
 function NativeSheet({ kind, onClose, sheetHeader, preventDismiss, children }: OverlayProps) {
   const { colors } = useLumen();
+  const { bottom } = useSafeAreaInsets();
   const [open, setOpen] = useState(true);
   const state = useRef<'open' | 'closing' | 'closed'>('open');
   const afterClose = useRef<(() => void) | undefined>(undefined);
@@ -74,13 +77,13 @@ function NativeSheet({ kind, onClose, sheetHeader, preventDismiss, children }: O
       <GestureHandlerRootView style={[styles.sheetContent, { backgroundColor: colors.panel }]}>
         {sheetHeader?.(close)}
         {children(close)}
-        <ToastViewport priority={2} />
+        <ToastViewport priority={2} inheritAnchor anchorInset={Platform.OS === 'android' ? bottom : 0} />
       </GestureHandlerRootView>
     </FormSheet>
   );
 }
 
-function GestureOverlay({ kind, onClose, onBack, fullWidth = false, sheetHeader, preventDismiss, foreground, embedded, anchor, children, scrollableSheet, keyboardAware, compactSheet, sheetHeightFraction = 0.82, infoWidth, backKeepsSheetOpen }: OverlayProps) {
+function GestureOverlay({ kind, onClose, onBack, fullWidth = false, sheetHeader, preventDismiss, foreground, embedded, anchor, children, scrollableSheet, keyboardAware, compactSheet, sheetHeightFraction = 0.82, infoWidth, backKeepsSheetOpen, drawerProgress }: OverlayProps) {
   const { colors } = useLumen();
   const insets = useSafeAreaInsets();
   const { width, height, fontScale } = useWindowDimensions();
@@ -103,19 +106,21 @@ function GestureOverlay({ kind, onClose, onBack, fullWidth = false, sheetHeader,
   const openBelow = fitsClearBelow && (anchor?.preferBelow || clearAbove < topEdge);
   const preferredTop = openBelow ? clearBelow : (clearAbove >= topEdge ? clearAbove : fallbackTop);
   const menuTop = Math.max(topEdge, Math.min(preferredTop, bottomEdge - menuHeight));
-  const drawerWidth = fullWidth ? width : Math.min(width * 0.84, 380);
+  const drawerWidth = fullWidth ? width : sidebarWidth(width);
   const distance = kind === 'drawer' ? drawerWidth : fullSheet ? height : Math.min(height * 0.78, 590);
-  const progress = useSharedValue(0);
+  const localProgress = useSharedValue(0);
+  const progress = drawerProgress ?? localProgress;
   const grabbed = useSharedValue(0);
   const dismissing = useSharedValue(false);
   const afterClose = useRef<(() => void) | undefined>(undefined);
   const easeOut = Easing.bezier(0.23, 1, 0.32, 1);
 
   useEffect(() => {
-    progress.set(popover || reduced
+    if (drawerProgress) return;
+    localProgress.set(popover || reduced
       ? withTiming(1, { duration: reduced ? 100 : 170 })
       : withSpring(1, { duration: 300, dampingRatio: 1 }));
-  }, [popover, progress, reduced]);
+  }, [drawerProgress, localProgress, popover, reduced]);
 
   function finishClose() {
     onClose();
@@ -126,7 +131,7 @@ function GestureOverlay({ kind, onClose, onBack, fullWidth = false, sheetHeader,
     if (dismissing.get()) return;
     dismissing.set(true);
     afterClose.current = after;
-    progress.set(withTiming(0, { duration: reduced ? 90 : 160, easing: easeOut }, (finished) => {
+    progress.set(withTiming(0, { duration: reduced ? (drawerProgress ? 0 : 90) : 160, easing: easeOut }, (finished) => {
       if (finished) scheduleOnRN(finishClose);
     }));
   }
@@ -142,6 +147,26 @@ function GestureOverlay({ kind, onClose, onBack, fullWidth = false, sheetHeader,
     }
     requestClose();
   }
+
+  const handleBack = useRef(requestBack);
+  handleBack.current = requestBack;
+  useEffect(() => {
+    if (!drawerProgress) return;
+    if (Platform.OS === 'android') {
+      const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+        handleBack.current();
+        return true;
+      });
+      return () => subscription.remove();
+    }
+    if (Platform.OS === 'web') {
+      function escape(event: KeyboardEvent) {
+        if (event.key === 'Escape') handleBack.current();
+      }
+      window.addEventListener('keydown', escape);
+      return () => window.removeEventListener('keydown', escape);
+    }
+  }, [drawerProgress]);
 
   const pan = Gesture.Pan()
     .enabled(!popover && !fullWidth && !preventDismiss && (!reduced || anySheet))
@@ -182,14 +207,15 @@ function GestureOverlay({ kind, onClose, onBack, fullWidth = false, sheetHeader,
   const dim = useAnimatedStyle(() => ({ opacity: progress.get() * dimOpacity }));
   const motion = useAnimatedStyle(() => {
     const closed = 1 - progress.get();
-    if (reduced) return { opacity: progress.get() };
+    if (reduced && !drawerProgress) return { opacity: progress.get() };
     if (anySheet) return { transform: [{ translateY: distance * closed }] };
     if (kind === 'drawer') return { transform: [{ translateX: -distance * closed }] };
     return { opacity: progress.get(), transform: [{ translateY: 8 * closed }, { scale: 1 - 0.035 * closed }] };
   });
 
   const panel = (
-    <Animated.View accessibilityViewIsModal onLayout={kind === 'info' && anchor ? (event) => setMenuHeight(event.nativeEvent.layout.height) : undefined} style={[
+    <Animated.View accessibilityViewIsModal testID={kind === 'drawer' ? 'chat-sidebar-panel' : undefined}
+      onLayout={kind === 'info' && anchor ? (event) => setMenuHeight(event.nativeEvent.layout.height) : undefined} style={[
       { backgroundColor: colors.panel, borderColor: colors.line },
       kind === 'drawer' && [styles.drawer, { width: drawerWidth, paddingLeft: Math.max(12, insets.left), paddingTop: insets.top + 13, paddingBottom: insets.bottom + 12 }],
       fullWidth && styles.fullDrawer,
@@ -220,7 +246,8 @@ function GestureOverlay({ kind, onClose, onBack, fullWidth = false, sheetHeader,
     </Animated.View>
   );
 
-  const draggablePanel = sheetHeader ? panel : <GestureDetector gesture={pan}>{panel}</GestureDetector>;
+  const draggablePanel = sheetHeader ? panel : <GestureDetector gesture={pan}
+    touchAction={kind === 'drawer' ? 'pan-y' : undefined} enableContextMenu={kind === 'drawer'}>{panel}</GestureDetector>;
   const contents = (
     <>
       <Animated.View style={[StyleSheet.absoluteFill, styles.dim, dim]} pointerEvents="none" />
@@ -234,11 +261,12 @@ function GestureOverlay({ kind, onClose, onBack, fullWidth = false, sheetHeader,
           </PredictiveSheet>
         ) : draggablePanel}
       {foreground}
-      <ToastViewport priority={2} bottom={insets.bottom + 12} />
+      <ToastViewport priority={2} inheritAnchor bottom={insets.bottom + 12} />
     </>
   );
 
   if (embedded) return <View style={StyleSheet.absoluteFill}>{contents}</View>;
+  if (drawerProgress) return <View style={StyleSheet.absoluteFill}><KeyboardViewport shrink>{contents}</KeyboardViewport></View>;
 
   return (
     <Modal visible transparent animationType="none" statusBarTranslucent navigationBarTranslucent onRequestClose={requestBack}>

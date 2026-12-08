@@ -3,18 +3,19 @@ import { type ComponentRef, useCallback, useRef, useState } from 'react';
 import { Keyboard, Platform, Pressable, StyleSheet, TextInput, useWindowDimensions, View } from 'react-native';
 import Animated from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { appendDictation, DictationInput } from './chat-voice';
+import { appendDictation, DictationInput, useGeminiDictationKey } from './chat-voice';
 import { ComposerBackdrop, composerStyles, composerSurface, focusLeftComposer, useComposerField } from './composer-field';
 import { addKeyboardHideListener, KeyboardViewport, useKeyboardDockOffset } from './keyboard';
-import { changeMemoryFile, conversationMemoryPrefix, type MemoryFile, memoryRemovalLine, newMemoryFile, requestedMemory } from './memory';
+import { changeMemoryFile, conversationMemoryPrefix, memoryCategories, memoryCategory, type MemoryFile, memoryRemovalLine, newMemoryFile, requestedMemory } from './memory';
 import { Overlay } from './overlay';
 import { RemovalConfirmation } from './removal-confirmation';
 import { useLumen } from './state';
 import { ToastViewport } from './toast';
 import { useErrorToast, useToast } from './toast-state';
-import { Action, AppBarTitle, Frame, Header, Icon, IconButton, Label, Notice, PageScroll, useCollapsingTitle } from './ui';
+import { Action, AppBarTitle, Frame, Header, Icon, type IconName, IconButton, Label, Notice, PageScroll, useCollapsingTitle } from './ui';
 
 const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
+const categoryIcons = { topic: 'list', area: 'folder', person: 'user' } satisfies Record<keyof typeof memoryCategories, IconName>;
 type MemoryRemoval = { kind: 'file' | 'detail'; file: MemoryFile };
 
 export function MemoryPage({ fileId }: { fileId?: string }) {
@@ -24,7 +25,9 @@ export function MemoryPage({ fileId }: { fileId?: string }) {
   const { bottom } = useSafeAreaInsets();
   const keyboardDockOffset = useKeyboardDockOffset(bottom);
   const { height } = useWindowDimensions();
-  const { colors, preferences, update, simulatedOffline, memoryFiles, memoryReady, saveMemory, deleteMemory, select } = useLumen();
+  const { colors, preferences, update, networkOffline, memoryFiles, memoryReady, saveMemory, deleteMemory, select } = useLumen();
+  const offline = preferences.mode === 'Offline only' || networkOffline;
+  const geminiKey = useGeminiDictationKey(offline);
   const { measureTitle, collapseStyle, onScroll } = useCollapsingTitle();
   const [draft, setDraft] = useState('');
   const [composerOpen, setComposerOpen] = useState(false);
@@ -37,8 +40,9 @@ export function MemoryPage({ fileId }: { fileId?: string }) {
   const isDetail = fileId !== undefined;
   const file = memoryFiles.find(({ id }) => id === fileId);
   const title = file?.title ?? (isDetail ? 'Memory file' : 'Memory files');
+  const category = file ? memoryCategory(file) : undefined;
   const canEdit = memoryReady && (!isDetail || !!file);
-  const composerLabel = 'Tell Lumen what to change';
+  const composerLabel = isDetail ? 'Tell Lumen what to change' : 'Tell Lumen what to remember';
   const expanded = composerOpen || !!draft.length;
   const inputLimit = Math.min(440, Math.max(44, viewportHeight - 200));
   const composerField = useComposerField(input, draft, expanded, inputLimit, canEdit && !dictating);
@@ -141,13 +145,23 @@ export function MemoryPage({ fileId }: { fileId?: string }) {
           <Pressable accessible={false} focusable={false} style={styles.content} onPress={dismissComposer}>
             <Label kind="title" accessibilityRole="header" onLayout={measureTitle}>{title}</Label>
             {memoryReady && isDetail && !file && !removing && <Label muted>This memory file is unavailable.</Label>}
-            {file && (
+            {file && category && (
               <>
-                <Label kind="small" muted>Updated {date.format(file.updatedAt)}</Label>
-                <View style={[styles.fileContent, { borderColor: colors.line, backgroundColor: colors.card }]}>
-                  <Label selectable style={styles.note}>{file.content || 'This file has no details yet.'}</Label>
+                <View style={styles.metadata}>
+                  <Icon name={categoryIcons[category]} size={16} color={colors.accentText} />
+                  <Label kind="small" muted>{memoryCategories[category]} · Updated {date.format(file.updatedAt)}</Label>
                 </View>
-                <Label kind="small" muted>Add a detail or say “rename to”, “remove”, or “replace” in the field below.</Label>
+                <View style={[styles.fileContent, { borderColor: colors.line }]}>
+                  {file.id.startsWith(conversationMemoryPrefix) ? <Label selectable style={styles.note}>{file.content}</Label>
+                    : file.content.split(/\n+/u).filter(Boolean).map((detail, index) => (
+                      <View key={index} style={styles.detailLine}>
+                        <View style={[styles.bullet, { backgroundColor: colors.accent }]} />
+                        <Label selectable style={[styles.note, styles.detailText]}>{detail}</Label>
+                      </View>
+                    ))}
+                  {!file.content && <Label muted>This file has no details yet.</Label>}
+                </View>
+                <Label kind="small" muted>Add a detail, or say “rename to”, “remove”, “replace”, or “move to People”.</Label>
                 {file.id.startsWith(conversationMemoryPrefix) && !preferences.manuallyManagedMemoryIds.includes(file.id) && (
                   <Label kind="small" muted>Editing this note stops automatic updates for this conversation.</Label>
                 )}
@@ -159,23 +173,33 @@ export function MemoryPage({ fileId }: { fileId?: string }) {
                 style={[styles.fileCard, { backgroundColor: colors.card, borderColor: colors.line }]}>
                 <View style={styles.fileSummary}>
                   <Label kind="strong">Enable memory</Label>
-                  <Label muted>Save notes from your existing and future chats.</Label>
+                  <Label muted>Use saved context and learn from regular chats.</Label>
                 </View>
                 <Icon name="chevron" size={16} color={colors.muted} />
               </Action>
             )}
-            {memoryReady && !isDetail && (memoryFiles.length ? memoryFiles.map((entry) => (
-              <Action key={entry.id} label={entry.title} highlightColor={colors.button}
-                onPress={() => { dismissComposer(); router.push({ pathname: '/memory-files/[id]', params: { id: entry.id } }); }}
-                style={[styles.fileCard, { backgroundColor: colors.card, borderColor: colors.line }]}>
-                <View style={styles.fileSummary}>
-                  <Label kind="strong" numberOfLines={2}>{entry.title}</Label>
-                  {!!entry.content && entry.content !== entry.title && <Label muted numberOfLines={2}>{entry.content}</Label>}
-                  <Label muted kind="small">Updated {date.format(entry.updatedAt)}</Label>
+            {memoryReady && !isDetail && (memoryFiles.length ? (Object.keys(memoryCategories) as (keyof typeof memoryCategories)[]).map((group) => {
+              const entries = memoryFiles.filter((entry) => memoryCategory(entry) === group).sort((a, b) => b.updatedAt - a.updatedAt);
+              if (!entries.length) return null;
+              return <View key={group} style={styles.category}>
+                <View style={styles.metadata}>
+                  <Icon name={categoryIcons[group]} size={18} color={colors.accentText} />
+                  <Label kind="strong" accessibilityRole="header">{memoryCategories[group]}</Label>
                 </View>
-                <Icon name="chevron" size={16} color={colors.muted} />
-              </Action>
-            )) : preferences.generateMemory && <Notice icon="file">Regular chats appear here after a reply. You can also add a memory below.</Notice>)}
+                {entries.map((entry) => (
+                  <Action key={entry.id} label={entry.title} highlightColor={colors.button}
+                    onPress={() => { dismissComposer(); router.push({ pathname: '/memory-files/[id]', params: { id: entry.id } }); }}
+                    style={[styles.fileCard, { backgroundColor: colors.card, borderColor: colors.line }]}>
+                    <View style={styles.fileSummary}>
+                      <Label kind="strong" numberOfLines={2}>{entry.title}</Label>
+                      {!!entry.content && entry.content !== entry.title && <Label muted numberOfLines={2}>{entry.content.replace(/\n+/gu, ' · ')}</Label>}
+                      <Label muted kind="small">Updated {date.format(entry.updatedAt)}</Label>
+                    </View>
+                    <Icon name="chevron" size={16} color={colors.muted} />
+                  </Action>
+                ))}
+              </View>;
+            }) : preferences.generateMemory && <Notice icon="file">Lumen saves useful details from regular chats. To add one yourself, try “Person: Sam” on the first line and a detail below it.</Notice>)}
           </Pressable>
         </PageScroll>
         {canEdit && <ComposerBackdrop color={colors.bar} height={dockHeight} />}
@@ -184,7 +208,7 @@ export function MemoryPage({ fileId }: { fileId?: string }) {
           <View testID="memory-composer"
             style={[composerStyles.surface, !expanded && !dictating && composerStyles.collapsed, composerSurface(colors)]}
             onBlur={Platform.OS === 'web' ? (event) => { if (focusLeftComposer(event)) setComposerOpen(false); } : undefined}>
-            {dictating ? <DictationInput offlineOnly={preferences.mode === 'Offline only' || simulatedOffline}
+            {dictating ? <DictationInput offlineOnly={offline} geminiKey={geminiKey}
               cancel={() => setDictating(false)} finish={(transcript, error) => {
                 setDictating(false);
                 if (error) showToast(error, 'error');
@@ -198,7 +222,7 @@ export function MemoryPage({ fileId }: { fileId?: string }) {
                 onChangeText={setDraft} editable={!saving} maxLength={3000}
                 onFocus={() => setComposerOpen(true)} />
               <View style={[composerStyles.actions, expanded && [composerStyles.expandedActions, styles.controls]]}>
-                <IconButton icon="mic" label="Dictate memory changes" size={36} glyphSize={18} disabled={saving}
+                <IconButton icon="mic" label="Dictate memory changes" size={36} glyphSize={22} disabled={saving}
                   onPress={() => { dismissComposer(); setDictating(true); }} />
                 <IconButton icon="send" accent size={38} label="Save memory" disabled={saving || !draft.trim()} onPress={() => { void submit(); }} />
               </View>
@@ -227,7 +251,12 @@ const styles = StyleSheet.create({
   content: { flexGrow: 1, gap: 12 },
   fileCard: { flexDirection: 'row', justifyContent: 'space-between', gap: 12, padding: 14, borderWidth: StyleSheet.hairlineWidth, borderRadius: 16 },
   fileSummary: { flex: 1, gap: 3 },
-  fileContent: { padding: 16, borderWidth: StyleSheet.hairlineWidth, borderRadius: 16 },
+  category: { gap: 8, marginBottom: 8 },
+  metadata: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 4, flexWrap: 'wrap' },
+  fileContent: { paddingVertical: 14, borderTopWidth: StyleSheet.hairlineWidth, borderBottomWidth: StyleSheet.hairlineWidth, gap: 10 },
+  detailLine: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
+  bullet: { width: 5, height: 5, borderRadius: 3, marginTop: 10 },
+  detailText: { flex: 1 },
   note: { fontSize: 16, lineHeight: 25 },
   controls: { justifyContent: 'flex-end' },
   deleteIcon: { width: 48, height: 48, borderRadius: 24 },

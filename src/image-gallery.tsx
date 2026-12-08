@@ -1,4 +1,3 @@
-import { useNetworkState } from 'expo-network';
 import { useEffect, useRef, useState } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
 import type { ImageJob } from './cloudflare-images';
@@ -14,13 +13,12 @@ import { useToast } from './toast-state';
 import { Action, Icon, IconButton, Label, Pill, SheetHeader } from './ui';
 
 export function ImageGallery({ openChat, openConnection }: { openChat: () => void; openConnection: () => void }) {
-  const { colors, preferences, simulatedOffline, imageConnection, updateImageJobs } = useLumen();
+  const { colors, preferences, networkOffline, imageConnection, updateImageJobs, recordModelActivity } = useLumen();
   const showToast = useToast();
   const { exportImage, exporting } = useImageExport();
   const bottom = useSheetBottomInset();
   useImageJobStatus();
-  const network = useNetworkState();
-  const offline = simulatedOffline || preferences.mode === 'Offline only' || network.isConnected === false || network.isInternetReachable === false;
+  const offline = networkOffline || preferences.mode === 'Offline only';
   const [busy, setBusy] = useState<string>();
   const [removal, setRemoval] = useState<ImageJob>();
   const [selectedId, setSelectedId] = useState<string>();
@@ -42,7 +40,7 @@ export function ImageGallery({ openChat, openConnection }: { openChat: () => voi
     let timedOut = false;
     const timeout = setTimeout(() => { timedOut = true; controller.abort(); }, 90_000);
     try {
-      if (await completeImageJob(imageConnection, job, controller.signal, updateImageJobs)) showToast('Image generated.', 'success');
+      if (await completeImageJob(imageConnection, job, controller.signal, updateImageJobs, recordModelActivity)) showToast('Image generated.', 'success');
     } catch (error) {
       if (!controller.signal.aborted) showToast(error instanceof Error ? error.message : 'Image generation failed.', 'error');
     } finally {

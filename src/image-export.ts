@@ -18,8 +18,11 @@ export function useImageExport() {
       else if (await saveImage(id, extension, `image/${extension}`)) {
         showToast(Platform.OS === 'web' ? 'Image download started.' : 'Image saved.', 'success');
       }
-    } catch (error) {
-      showToast(error instanceof Error ? error.message : 'Could not export the image.', 'error');
+    } catch {
+      const message = action === 'share' ? 'Couldn’t share the image. You can save a copy instead.'
+        : Platform.OS === 'web' ? 'Couldn’t download the image. Try again.'
+        : 'Couldn’t save the image. Try a different folder.';
+      showToast(message, 'error');
     } finally {
       inProgress.current = false;
       setExporting(false);

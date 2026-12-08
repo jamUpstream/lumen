@@ -3,7 +3,7 @@ import { readInstalledModels, writeInstalledModel } from './local-data';
 import { sendModelAlert } from './model-alerts';
 import { createModelTransfer, downloadRestriction, removeModelFiles, restoreModel, verifyModel, watchDownloadNetwork } from './model-files';
 import { offlineModels, type OfflineModel } from './models';
-import type { ModelTransfer, StoredModel } from './offline-model-types';
+import { ModelDownloadError, type ModelTransfer, type StoredModel } from './offline-model-types';
 import { modelInUse } from './local-inference';
 import { useToast } from './toast-state';
 
@@ -92,7 +92,7 @@ export function useOfflineModels(blocked: boolean, wifiOnly: boolean, alerts: bo
     const entry = { id: model.id, sha256: model.sha256 };
     let verifying = false;
     try {
-      const restriction = rules.current.blocked ? 'Switch to Auto or Online only and turn off simulated offline to download.'
+      const restriction = rules.current.blocked ? 'Switch to Auto or Online only to download models.'
         : await downloadRestriction(rules.current.wifiOnly);
       if (restriction || rules.current.blocked) {
         showToast(restriction ?? 'Downloads pause while offline mode is on.', 'error');
@@ -124,9 +124,9 @@ export function useOfflineModels(blocked: boolean, wifiOnly: boolean, alerts: bo
       showToast(`${model.tier} model downloaded.`, 'success');
       if (rules.current.alerts) void sendModelAlert(model.name, true).catch(() => {});
     } catch (error) {
-      const details = !job.transfer || verifying;
-      const message = details && error instanceof Error && !/expo|sqlite|exception/i.test(error.message)
-        ? error.message : 'The download was interrupted. Check your connection and try again.';
+      const message = error instanceof ModelDownloadError ? error.message
+        : verifying ? 'Couldn’t verify the model. Try downloading it again.'
+        : 'The download was interrupted. Check your connection and try again.';
       showToast(message, 'error');
       if (!job.transfer) return;
       await save({ ...entry, ...job.transfer.checkpoint(), status: 'failed', error: message }).catch(() => {

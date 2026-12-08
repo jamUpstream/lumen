@@ -30,7 +30,8 @@ export function generatedImage(job: ImageJob): ImageAttachment | undefined {
   if (job.output) return { kind: 'image', id: job.id, extension: job.output.extension, name: 'Generated image' };
 }
 
-export async function completeImageJob(connection: ImageConnection, job: ImageJob, signal: AbortSignal, updateJobs: UpdateImageJobs) {
+export async function completeImageJob(connection: ImageConnection, job: ImageJob, signal: AbortSignal, updateJobs: UpdateImageJobs,
+  recordActivity: Parameters<typeof generateWorkersImage>[3]) {
   if (inProgress.has(job.id)) throw new Error('This image is already being generated.');
   inProgress.add(job.id);
   notify();
@@ -39,7 +40,7 @@ export async function completeImageJob(connection: ImageConnection, job: ImageJo
     await updateJobs((jobs) => { queued = jobs.some(({ id }) => id === job.id && !job.output); return jobs; });
     if (!queued) throw new Error('This prompt is no longer in the image queue.');
     if (signal.aborted) return false;
-    const { bytes, output } = await generateWorkersImage(connection, job, signal);
+    const { bytes, output } = await generateWorkersImage(connection, job, signal, recordActivity);
     if (signal.aborted) return false;
     await storeMedia(job.id, output.extension, bytes);
     let committed = false;

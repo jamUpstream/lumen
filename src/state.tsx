@@ -1,4 +1,5 @@
 import * as Haptics from 'expo-haptics';
+import { useNetworkState } from 'expo-network';
 import { createContext, type PropsWithChildren, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Linking, Platform, useColorScheme } from 'react-native';
 import { onlineProviderNames, providerForModel, type OnlineModel, type OnlineProvider } from './groq';
@@ -11,7 +12,9 @@ import { persistOnlineKey, readOnlineKey } from './online-key';
 import type { GroqUsage } from './groq-stream';
 import { clearLocalData, deleteMemoryFile, readHistory, readMemoryFiles, readPreferences, saveMemoryFile, writeHistory, writePreferences } from './local-data';
 import { modelInUse } from './local-inference';
-import { conversationMemory, conversationMemoryPrefix, conversationMemoryTurns, savedMemoryActivity, type MemoryFile } from './memory';
+import { type ModelActivity, modelActivityLimit } from './model-activity';
+import { canRemember, changeMemoryFile, conversationMemory, conversationMemoryPrefix, conversationMemoryTurns, findMemory,
+  memoryChangeRequest, newMemoryFile, rememberFacts, savedMemoryActivity, shouldArchiveConversation, type MemoryFile } from './memory';
 import type { ChatAttachment } from './media';
 import { clearMedia } from './media-storage';
 import { offlineModels, type LocalChatModel } from './models';
@@ -51,6 +54,7 @@ const defaults = {
   skills: [] as Skill[],
   imageJobs: [] as ImageJob[],
   imageModel: 'Auto' as ImageChoice,
+  modelActivity: [] as ModelActivity[],
 };
 
 export type Preferences = typeof defaults;
@@ -75,6 +79,8 @@ export type Turn = {
   switchedFrom?: Model;
   error?: string;
   activity?: ReplyStep[];
+  memoryReviewed?: boolean;
+  memorySkipped?: boolean;
   attachment?: ChatAttachment;
   imageJobId?: string;
   contextSummaries?: Partial<Record<SummaryRoute, ChatSummary>>;
@@ -87,8 +93,9 @@ function useLumenState() {
   const [preferences, setPreferences] = useState(defaults);
   const [ready, setReady] = useState(false);
   const [model, setModel] = useState<Model>('Auto');
-  const [simulatedOffline, setSimulatedOffline] = useState(false);
-  const localModels = useOfflineModels(preferences.mode === 'Offline only' || simulatedOffline,
+  const network = useNetworkState();
+  const networkOffline = network.isConnected === false || network.isInternetReachable === false;
+  const localModels = useOfflineModels(preferences.mode === 'Offline only',
     preferences.wifiOnlyDownloads, preferences.modelDownloadAlerts);
   const [onlineKeys, setOnlineKeys] = useState<Record<OnlineProvider, string | null>>({ groq: null, openrouter: null, gemini: null });
   const [onlineStorageError, setOnlineStorageError] = useState({ groq: false, openrouter: false, gemini: false });
@@ -99,6 +106,7 @@ function useLumenState() {
   const [projects, setProjectState] = useState<Project[]>([]);
   const [projectDraftId, setProjectDraftId] = useState<string>();
   const [historyReady, setHistoryReady] = useState(false);
+  const [historyVersion, setHistoryVersion] = useState(0);
   const [historyError, setHistoryError] = useState(false);
   const [memoryFiles, setMemoryFiles] = useState<MemoryFile[]>([]);
   const [memoryReady, setMemoryReady] = useState(false);
@@ -113,6 +121,7 @@ function useLumenState() {
   const savedHistory = useRef<ChatWorkspace>({ threads: [], projects: [] });
   const historyWrites = useRef(Promise.resolve(true));
   const memoryWrites = useRef(Promise.resolve());
+  const latestMemory = useRef<MemoryFile[]>([]);
   const resetting = useRef(false);
   const requestingReplyAlerts = useRef(false);
   const memoryScan = useRef(false);
@@ -149,6 +158,7 @@ function useLumenState() {
         }
       } else setHistoryError(true);
       if (memory.status === 'fulfilled') {
+        latestMemory.current = memory.value;
         setMemoryFiles(memory.value);
         setMemoryReady(true);
       }
@@ -174,16 +184,28 @@ function useLumenState() {
     void queueMemoryWrite(async () => {
       try {
         for (let batch = pendingConversationMemories(); batch.length; batch = pendingConversationMemories()) {
-          for (const { id, entries, turns, turn } of batch) {
+          for (const { id, entries, turn, updatedAt } of batch) {
             if (resetting.current || !latestPreferences.current.generateMemory) return;
-            if (latestThreads.current.find((thread) => thread.id === id)?.turns !== turns) continue;
-            const file = conversationMemory(id, entries);
-            await storeMemory(file);
+            if (!latestThreads.current.find((thread) => thread.id === id)?.turns.includes(turn)) continue;
+            const managed = new Set(latestPreferences.current.manuallyManagedMemoryIds);
+            const context = entries.slice(-4, -1).map(({ prompt }) => prompt).join('\n');
+            const facts = rememberFacts(turn.prompt, latestMemory.current, context, managed, updatedAt);
+            const changes = facts?.files ?? [];
+            const conversationId = conversationMemoryPrefix + id;
+            if (!facts && !managed.has(conversationId) && shouldArchiveConversation(entries[0].prompt, latestMemory.current)) {
+              const previous = latestMemory.current.find((file) => file.id === conversationId);
+              const fallback = conversationMemory(id, entries);
+              if ((!previous || previous.updatedAt <= updatedAt) && previous?.content !== fallback.content) {
+                changes.push({ ...fallback, updatedAt });
+              }
+            }
+            for (const file of changes) await storeMemory(file);
+            const titles = changes.map(({ title }) => title).join(' · ');
             setThreads((items) => items.map((item) => item.id !== id ? item : {
               ...item,
               turns: item.turns.map((entry) => entry !== turn ? entry : {
-                ...entry,
-                activity: [...(entry.activity ?? []), { title: savedMemoryActivity, detail: file.title, status: 'done' }],
+                ...entry, memoryReviewed: true,
+                activity: titles ? [...(entry.activity ?? []), { title: savedMemoryActivity, detail: titles, status: 'done' }] : entry.activity,
               }),
             }));
           }
@@ -195,23 +217,20 @@ function useLumenState() {
       memoryScan.current = false;
       if (!resetting.current) showToast('Could not save automatic memories. Lumen will try again.', 'error');
     });
-  }, [historyReady, memoryReady, preferences.generateMemory, threads]);
+  }, [historyReady, historyVersion, memoryReady, preferences.generateMemory]);
 
   function pendingConversationMemories() {
     if (resetting.current || !latestPreferences.current.generateMemory) return [];
-    const items = latestThreads.current;
-    if (items.some(({ turns }) => turns.some(({ generating }) => generating))) return [];
-    const managed = new Set(latestPreferences.current.manuallyManagedMemoryIds);
-    return items.flatMap(({ id, turns }) => {
-      if (managed.has(conversationMemoryPrefix + id)) return [];
+    return latestThreads.current.flatMap(({ id, turns, updatedAt }) => {
       const entries = conversationMemoryTurns(turns);
-      const turn = entries.reduce<Turn | undefined>((latest, { turn }) => !latest
-        || (turn.answeredAt ?? turn.sentAt ?? 0) >= (latest.answeredAt ?? latest.sentAt ?? 0) ? turn : latest, undefined);
-      if (turn && !turn.activity?.some((step) => step.title === savedMemoryActivity && step.status === 'done')) {
-        return [{ id, entries, turns, turn }];
-      }
-      return [];
-    });
+      // Older releases archived the whole chat under its last saved step.
+      const archived = entries.findLastIndex(({ turn }) => !turn.memoryReviewed
+        && turn.activity?.some((step) => step.title === savedMemoryActivity && step.status === 'done'));
+      const index = entries.findIndex(({ turn }, position) => position > archived && !turn.memoryReviewed);
+      if (index < 0) return [];
+      const turn = entries[index].turn;
+      return [{ id, entries: entries.slice(0, index + 1), turn, updatedAt: turn.sentAt ?? turn.answeredAt ?? updatedAt }];
+    }).sort((a, b) => a.updatedAt - b.updatedAt);
   }
 
   function applyHistory(stored: ChatWorkspace) {
@@ -237,6 +256,7 @@ function useLumenState() {
           const previous = savedHistory.current;
           await writeHistory(previous, snapshot);
           savedHistory.current = snapshot;
+          if (previous.threads !== snapshot.threads && !resetting.current) setHistoryVersion((version) => version + 1);
           if (previous.projects !== snapshot.projects) {
             for (const { id } of previous.projects) {
               if (!snapshot.projects.some((project) => project.id === id)) {
@@ -305,6 +325,14 @@ function useLumenState() {
     return write;
   }
 
+  function recordModelActivity(entry: Omit<ModelActivity, 'durationMs'>) {
+    if (resetting.current || !ready) return;
+    const tokens = entry.tokens !== undefined && Number.isSafeInteger(entry.tokens) && entry.tokens >= 0 ? entry.tokens : undefined;
+    const record = { ...entry, tokens, durationMs: Math.max(0, Date.now() - entry.startedAt) };
+    const modelActivity = [record, ...latestPreferences.current.modelActivity].slice(0, modelActivityLimit);
+    void update({ modelActivity }, 'Could not save model usage on this device.');
+  }
+
   async function setReplyAlerts(enabled: boolean) {
     if (requestingReplyAlerts.current || resetting.current) return;
     requestingReplyAlerts.current = true;
@@ -349,9 +377,14 @@ function useLumenState() {
   }
 
   function moveThreadToProject(threadId: string, projectId?: string) {
-    if (!latestThreads.current.some(({ id }) => id === threadId)
+    return moveThreadsToProject([threadId], projectId);
+  }
+
+  function moveThreadsToProject(threadIds: readonly string[], projectId?: string) {
+    const selected = new Set(threadIds);
+    if (!latestThreads.current.some(({ id }) => selected.has(id))
       || (projectId && !latestProjects.current.some(({ id }) => id === projectId))) return;
-    return setThreads((items) => items.map((thread) => thread.id === threadId ? { ...thread, projectId } : thread));
+    return setThreads((items) => items.map((thread) => selected.has(thread.id) ? { ...thread, projectId } : thread));
   }
 
   function deleteProject(projectId: string) {
@@ -364,16 +397,23 @@ function useLumenState() {
   }
 
   function deleteThread(id: string) {
-    const deleted = latestThreads.current.find((thread) => thread.id === id);
-    const saved = setThreads((items) => items.filter((item) => item.id !== id));
+    return deleteThreads([id]);
+  }
+
+  function deleteThreads(ids: readonly string[]) {
+    const selected = new Set(ids);
+    const deleted = latestThreads.current.filter((thread) => selected.has(thread.id));
+    if (!deleted.length) return;
+    const saved = setThreads((items) => items.filter((item) => !selected.has(item.id)));
+    if (!saved) return;
     void saved?.then((ok) => {
-      if (!ok || !deleted) return;
-      for (const { attachment } of deleted.turns) {
-        void deleteAttachment(attachment).catch(() => {});
+      if (!ok) return;
+      for (const thread of deleted) {
+        for (const { attachment } of thread.turns) void deleteAttachment(attachment).catch(() => {});
       }
     });
-    void writeChatDraft(id, { text: '', attachment: null }).catch(() => {});
-    if (activeThread === id) {
+    for (const { id } of deleted) void writeChatDraft(id, { text: '', attachment: null }).catch(() => {});
+    if (activeThread && selected.has(activeThread)) {
       if (privateChat) setActiveThread(null);
       else selectChat(null);
     }
@@ -389,11 +429,12 @@ function useLumenState() {
 
   async function storeMemory(file: MemoryFile) {
     await saveMemoryFile(file);
-    setMemoryFiles((files) => [file, ...files.filter(({ id }) => id !== file.id)]);
+    latestMemory.current = [file, ...latestMemory.current.filter(({ id }) => id !== file.id)];
+    setMemoryFiles(latestMemory.current);
   }
 
-  async function markManuallyManaged(id: string) {
-    if (!id.startsWith(conversationMemoryPrefix)) return;
+  async function markManuallyManaged(id: string, deleted = false) {
+    if (!id.startsWith(conversationMemoryPrefix) && !deleted) return;
     const ids = latestPreferences.current.manuallyManagedMemoryIds;
     if (ids.includes(id)) return;
     if (!await update({ manuallyManagedMemoryIds: [...ids, id] }, 'Could not save your memory changes.')) {
@@ -410,10 +451,56 @@ function useLumenState() {
 
   function deleteMemory(id: string) {
     return queueMemoryWrite(async () => {
-      await markManuallyManaged(id);
-      await deleteMemoryFile(id);
-      setMemoryFiles((files) => files.filter((file) => file.id !== id));
+      await removeStoredMemory(id);
     });
+  }
+
+  async function removeStoredMemory(id: string) {
+    await markManuallyManaged(id, true);
+    await deleteMemoryFile(id);
+    latestMemory.current = latestMemory.current.filter((file) => file.id !== id);
+    setMemoryFiles(latestMemory.current);
+  }
+
+  function changeMemoryFromChat(remember?: string, request?: ReturnType<typeof memoryChangeRequest>, context?: string) {
+    let result: { text: string; title?: string; action?: 'saved' | 'updated' | 'deleted' } = { text: 'Could not find that memory. Use its title from Memory files.' };
+    return queueMemoryWrite(async () => {
+      if (!latestPreferences.current.generateMemory) return;
+      if (remember) {
+        if (!canRemember(remember)) {
+          result = { text: 'That information wasn’t saved. Leave out credentials and private identifiers.' };
+          return;
+        }
+        const facts = rememberFacts(remember, latestMemory.current, context);
+        if (facts) {
+          for (const file of facts.files) await storeMemory(file);
+          result = { text: 'Saved to Memory files.', action: 'saved', title: facts.titles.join(' · ') };
+        } else {
+          const fallback = newMemoryFile(remember);
+          const existing = findMemory(fallback.title, latestMemory.current);
+          if (!existing || existing.content !== fallback.content) await storeMemory({ ...fallback, id: existing?.id ?? fallback.id });
+          result = { text: 'Saved to Memory files.', action: 'saved', title: fallback.title };
+        }
+        return;
+      }
+      if (!request) return;
+      const file = findMemory(request.title, latestMemory.current);
+      if (!file) return;
+      if (request.type === 'forget') {
+        await removeStoredMemory(file.id);
+        result = { text: 'Removed from Memory files.', action: 'deleted', title: file.title };
+        return;
+      }
+      if (!canRemember(request.detail)) {
+        result = { text: 'That information wasn’t saved. Leave out credentials and private identifiers.' };
+        return;
+      }
+      const next = changeMemoryFile(file, request.detail);
+      if (typeof next === 'string') { result = { text: next }; return; }
+      await markManuallyManaged(file.id);
+      await storeMemory(next);
+      result = { text: 'Updated in Memory files.', action: 'updated', title: next.title };
+    }).then(() => result);
   }
 
   function saveOnlineKey(provider: OnlineProvider, key: string | null) {
@@ -470,10 +557,10 @@ function useLumenState() {
       latestPreferences.current = defaults;
       setPreferences(defaults);
       applyHistory({ threads: [], projects: [] });
+      latestMemory.current = [];
       setMemoryFiles([]);
       setMemoryReady(true);
       setModel('Auto');
-      setSimulatedOffline(false);
       selectChat(null);
       await localModels.load();
     } finally {
@@ -490,12 +577,12 @@ function useLumenState() {
   return {
     preferences, update, setReplyAlerts, resetApp, ready, historyReady, historyError, retryHistory, colors,
     displayName: preferences.name.trim() || preferences.fullName.trim() || fallbackName,
-    model, setModel, simulatedOffline, setSimulatedOffline, select, threads, setThreads,
-    activeThread, setActiveThread, privateChat, chatRevision, selectChat, updateThread, deleteThread,
-    projects, projectDraftId, saveProject, moveThreadToProject, deleteProject, createThread,
-    memoryFiles, memoryReady, saveMemory, deleteMemory,
+    model, setModel, networkOffline, select, threads, setThreads,
+    activeThread, setActiveThread, privateChat, chatRevision, selectChat, updateThread, deleteThread, deleteThreads,
+    projects, projectDraftId, saveProject, moveThreadToProject, moveThreadsToProject, deleteProject, createThread,
+    memoryFiles, memoryReady, saveMemory, deleteMemory, changeMemoryFromChat,
     onlineKeys, saveOnlineKey, onlineStorageError, groqUsage, setGroqUsage, groqCooldowns, localModels,
-    imageConnection, saveImageConnection, updateImageJobs,
+    imageConnection, saveImageConnection, updateImageJobs, recordModelActivity,
   };
 }
 

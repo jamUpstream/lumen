@@ -155,15 +155,15 @@ export function ConversationOutline({ thread, onClose, onJump }: {
   );
 }
 
-export function ConversationActions({ thread, onClose, onOutline, anchor }: {
-  thread: Thread; onClose: () => void; onOutline?: () => void; anchor?: PopoverAnchor;
+export function ConversationActions({ thread, onClose, onOutline, anchor, initialMode = 'actions' }: {
+  thread: Thread; onClose: () => void; onOutline?: () => void; anchor?: PopoverAnchor; initialMode?: 'actions' | 'rename';
 }) {
   const { colors, preferences, updateThread, deleteThread, projects, moveThreadToProject, retryHistory, select } = useLumen();
   const bottom = useSheetBottomInset();
   const showToast = useToast();
   const title = threadTitle(thread);
   const [name, setName] = useState(title);
-  const [mode, setMode] = useState<'actions' | 'rename' | 'delete' | 'project' | 'new-project'>('actions');
+  const [mode, setMode] = useState<'actions' | 'rename' | 'delete' | 'project' | 'new-project'>(initialMode);
 
   const canSave = !!name.trim() && name.trim() !== title;
   const projectAction = thread.projectId ? 'Move to project' : 'Add to project';

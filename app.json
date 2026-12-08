@@ -2,7 +2,7 @@
   "expo": {
     "name": "Lumen",
     "slug": "lumen",
-    "version": "0.2.0",
+    "version": "0.3.0",
     "scheme": "lumen",
     "orientation": "default",
     "userInterfaceStyle": "automatic",
@@ -16,7 +16,7 @@
     },
     "android": {
       "package": "com.jamupstream.lumen",
-      "versionCode": 3,
+      "versionCode": 11,
       "allowBackup": false,
       "predictiveBackGestureEnabled": true,
       "softwareKeyboardLayoutMode": "resize",

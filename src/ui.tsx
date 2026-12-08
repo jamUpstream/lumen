@@ -1,4 +1,4 @@
-import { type ComponentRef, type MouseEvent, type PropsWithChildren, type ReactNode, useRef, useState } from 'react';
+import { type ComponentRef, type PropsWithChildren, type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import {
   I18nManager, Platform, Pressable, StyleSheet, Text, type TextProps,
   View, type ViewStyle, type StyleProp, type GestureResponderEvent, type KeyDownEvent, type LayoutChangeEvent, type ScrollViewProps,
@@ -24,7 +24,7 @@ const paths = {
   wave: 'M3 10v4M7.5 7v10M12 4v16M16.5 7v10M21 10v4',
   font: 'M3 7V4h13v3M9.5 4v15m-3 0h6m3-7v-2h7v2m-3.5-2v10',
   send: 'M12 19V5m0 0-6 6m6-6 6 6',
-  stop: 'M8 8h8v8H8z',
+  stop: 'M7.5 6h9A1.5 1.5 0 0 1 18 7.5v9a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 6 16.5v-9A1.5 1.5 0 0 1 7.5 6z',
   play: 'M8 5v14l11-7z',
   back: 'm14 5-7 7 7 7',
   chevron: 'm10 6 6 6-6 6',
@@ -62,6 +62,7 @@ const paths = {
   refresh: 'M20 8a8 8 0 1 0 0 8M20 3v5h-5',
   phone: 'M7 3h10v18H7zM11 18h2',
   route: 'M5 3v18m0-15h8a5 5 0 0 1 5 5v9m-3-3 3 3 3-3',
+  usage: 'M4 4v16h16M8 16v-4m5 4V8m5 8V5',
   alert: 'M12 3 2 21h20ZM12 9v5m0 3h.01',
 };
 
@@ -69,9 +70,11 @@ export type IconName = keyof typeof paths;
 
 export function Icon({ name, color, size = 22 }: { name: IconName; color?: string; size?: number }) {
   const { colors } = useLumen();
+  const ink = color ?? colors.ink;
   return (
     <Svg width={size} height={size} viewBox="0 0 24 24" aria-hidden>
-      <Path d={paths[name]} stroke={color ?? colors.ink} strokeWidth={name === 'more' ? 3 : 1.8} strokeLinecap="round" strokeLinejoin="round" fill="none" />
+      <Path d={paths[name]} stroke={name === 'stop' ? 'none' : ink} strokeWidth={name === 'more' ? 3 : 1.8}
+        strokeLinecap="round" strokeLinejoin="round" fill={name === 'stop' ? ink : 'none'} />
     </Svg>
   );
 }
@@ -120,10 +123,21 @@ export function Action({ onPress, onLongPress, label, containerStyle, style, hig
   const held = useRef(false);
   const [pressed, setPressed] = useState(false);
   const reduced = useReducedMotion();
-  function openOptions() {
+  const openOptions = useCallback(() => {
     setPressed(false);
     target.current?.measureInWindow((x, y, width, height) => onLongPress?.({ top: y, bottom: y + height, right: x + width }));
-  }
+  }, [onLongPress]);
+  useEffect(() => {
+    if (Platform.OS !== 'web' || !onLongPress) return;
+    const element = target.current as unknown as HTMLElement | null;
+    // Handle the action before a surrounding gesture view stops context-menu bubbling.
+    function showOptions(event: Event) {
+      event.preventDefault();
+      openOptions();
+    }
+    element?.addEventListener('contextmenu', showOptions);
+    return () => element?.removeEventListener('contextmenu', showOptions);
+  }, [onLongPress, openOptions]);
   const webSelection = Platform.OS === 'web' && selected !== undefined ? { 'aria-pressed': selected } : {};
   const webOptions = Platform.OS === 'web' && onLongPress ? {
     onTouchEnd: (event: GestureResponderEvent) => {
@@ -132,10 +146,6 @@ export function Action({ onPress, onLongPress, label, containerStyle, style, hig
         held.current = false;
         event.preventDefault();
       }
-    },
-    onContextMenu: (event: MouseEvent<HTMLElement>) => {
-      event.preventDefault();
-      openOptions();
     },
     onKeyDown: (event: KeyDownEvent) => {
       if (event.nativeEvent.key !== 'ContextMenu' && !(event.nativeEvent.key === 'F10' && event.nativeEvent.shiftKey)) return;

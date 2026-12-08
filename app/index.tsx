@@ -1,10 +1,11 @@
-import { getNetworkStateAsync, useNetworkState } from 'expo-network';
+import { getNetworkStateAsync } from 'expo-network';
 import { useFocusEffect, useIsFocused, useRouter } from 'expo-router';
 import { type ComponentRef, useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
   AppState, BackHandler, Keyboard, Platform, Pressable, ScrollView, StyleSheet, TextInput, useWindowDimensions, View,
 } from 'react-native';
-import Animated, { useReducedMotion } from 'react-native-reanimated';
+import { GestureDetector } from 'react-native-gesture-handler';
+import Animated, { useReducedMotion, useSharedValue } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AttachmentPreview } from '../src/attachment-preview';
 import { copyAttachmentForChat, deleteAttachment, photoData, pickChatAttachment, type AttachmentPicker } from '../src/attachments';
@@ -15,12 +16,12 @@ import { maxImagePromptLength, type ImageConnection, type ImageJob, type ImageRe
 import { type ChatSummary, clearLaterSummaries, historyBefore, latestCodeReply, localChatSummary, nextSummaryBatch, savedChatSummary, summaryPrompt, type SummaryRoute } from '../src/chat-compaction';
 import { clearSentChatDraft, readChatDraft, writeChatDraft } from '../src/chat-drafts';
 import { chatInstructions, projectDraftKey } from '../src/projects';
-import { appendDictation, ChatVoicePanel, dictationAvailable, DictationInput } from '../src/chat-voice';
-import { geminiRecordingAvailable } from '../src/gemini-dictation';
-import { GeneratedImagePreview } from '../src/generated-image-preview';
+import { appendDictation, ChatVoicePanel, dictationAvailable, DictationInput, useGeminiDictationKey } from '../src/chat-voice';
+import { ImageLightbox } from '../src/image-lightbox';
 import { ComposerBackdrop, composerStyles, composerSurface, focusLeftComposer, useComposerField } from '../src/composer-field';
 import { ConversationActions, ConversationOutline, MessageActions, type MessageKind, MessageSelection } from '../src/conversation-overlays';
 import { CopyControl } from '../src/copy-control';
+import { useDrawerSwipe } from '../src/drawer-swipe';
 import { groqModelName, groqModelNames, isOnlineModel, isOnlineProvider, modelsForProvider, onlineErrorMessage, onlineHistory, onlineMessages, type OnlineMessage, type OnlineModel,
   type OnlineProvider, onlineProviderNames, onlineProviders, openRouterModel, providerForModel, streamOnlineReply, visionModels } from '../src/groq';
 import { activeRateLimit, GroqError } from '../src/groq-errors';
@@ -36,7 +37,7 @@ import { WelcomeLogo } from '../src/welcome-logo';
 import { addKeyboardHideListener, KeyboardViewport, useKeyboardDockOffset } from '../src/keyboard';
 import { streamLocalReply } from '../src/local-inference';
 import { MarkdownReply } from '../src/markdown-reply';
-import { conversationMemoryPrefix, memoryInstructions, newMemoryFile, recalledMemory, relevantMemories, requestedMemory, savedMemoryActivity } from '../src/memory';
+import { conversationMemoryPrefix, memoryChangeRequest, memoryInstructions, recalledMemory, relevantMemories, requestedMemory, savedMemoryActivity } from '../src/memory';
 import { documentPrompt, newMediaId, type ChatAttachment, type ImageAttachment } from '../src/media';
 import { modelPreview } from '../src/model-files';
 import { canOfferReplyAlerts, replyAlertsAvailable, sendReplyAlert, type ReplyAlertKind } from '../src/model-alerts';
@@ -55,7 +56,7 @@ import { greeting } from '../src/theme';
 import { conversationTitle, threadTitle } from '../src/thread-title';
 import { ToastViewport } from '../src/toast';
 import { useToast } from '../src/toast-state';
-import { Action, AppBarTitle, Frame, Header, Icon, IconButton, Label, Notice, Pill, type PressBounds, Row } from '../src/ui';
+import { Action, AppBarTitle, Frame, Header, Icon, IconButton, Label, Pill, type PressBounds, Row } from '../src/ui';
 import { speakReply, stopSpeaking } from '../src/voice-output';
 
 type ChatLayer = OverlayKind | 'conversation-actions' | 'conversation-outline'
@@ -130,19 +131,18 @@ export default function Chat() {
 function ChatSession({ welcomePrompt }: { welcomePrompt: string | null }) {
   const router = useRouter();
   const { width, height } = useWindowDimensions();
-  const { bottom } = useSafeAreaInsets();
+  const { top, bottom } = useSafeAreaInsets();
   const keyboardDockOffset = useKeyboardDockOffset(bottom);
   const reducedMotion = useReducedMotion();
   const focused = useIsFocused();
-  const network = useNetworkState();
   const showToast = useToast();
   const { exportImage, exporting: exportingImage } = useImageExport();
   useImageJobStatus();
   const {
-    colors, displayName, preferences, historyReady, historyError, retryHistory, model, setModel, update, setReplyAlerts, select, simulatedOffline,
+    colors, displayName, preferences, historyReady, historyError, retryHistory, model, setModel, update, setReplyAlerts, select, networkOffline,
     threads, setThreads, activeThread, setActiveThread, privateChat, selectChat, projects, projectDraftId, createThread,
-    memoryFiles, memoryReady, saveMemory,
-    onlineKeys, setGroqUsage, groqCooldowns, localModels, imageConnection, updateImageJobs,
+    memoryFiles, memoryReady, changeMemoryFromChat,
+    onlineKeys, setGroqUsage, groqCooldowns, localModels, imageConnection, updateImageJobs, recordModelActivity,
   } = useLumen();
   const thread = threads.find(({ id }) => id === activeThread);
   const project = privateChat ? undefined : projects.find(({ id }) => id === (activeThread ? thread?.projectId : projectDraftId));
@@ -154,7 +154,7 @@ function ChatSession({ welcomePrompt }: { welcomePrompt: string | null }) {
   const [draft, setDraft] = useState('');
   const [draftAttachment, setDraftAttachment] = useState<ChatAttachment>();
   const [previewAttachment, setPreviewAttachment] = useState<ChatAttachment>();
-  const [previewGenerated, setPreviewGenerated] = useState<ImageAttachment>();
+  const [lightboxImage, setLightboxImage] = useState<ImageAttachment>();
   const [attachmentConsent, setAttachmentConsent] = useState<{ attachment: ChatAttachment; detail: string; proceed: () => void }>();
   const attachmentBusy = useRef(false);
   const attachmentSession = useRef(true);
@@ -204,8 +204,8 @@ function ChatSession({ welcomePrompt }: { welcomePrompt: string | null }) {
   const activeSkill = explicitSkill(draft, skills)?.skill;
   const suggestInstall = slashPrefix !== undefined && !draft.slice(0, slashPrefix.start).trim() && 'install'.startsWith(slashPrefix.query);
   const expanded = composerOpen || hasText || !!editing || !!draftAttachment;
-  const offline = preferences.mode === 'Offline only' || simulatedOffline;
-  const imageOffline = offline || network.isConnected === false || network.isInternetReachable === false;
+  const offlineOnly = preferences.mode === 'Offline only';
+  const offline = offlineOnly || networkOffline;
   const draftHistory = editing ? turns.slice(0, turns.findIndex(({ id }) => id === editing.id)) : turns;
   const imageEditDraft = chatImagePrompt(draft) === undefined && imageRevisionTarget(draft, draftHistory) !== undefined;
   const imageDraft = imageEditDraft || chatImagePrompt(draft) !== undefined;
@@ -219,12 +219,20 @@ function ChatSession({ welcomePrompt }: { welcomePrompt: string | null }) {
   const showsDraftAttachment = !!draftAttachment && !editing && !inputMode;
   const inputLimit = Math.min(440, Math.max(44, viewportHeight - 118 - (rateLimit ? limitCardHeight : 0) - (showsDraftAttachment ? 98 : 0)));
   const composerField = useComposerField(composerInput, draft, expanded, inputLimit, !inputMode);
-  const currentRouting = useRef({ mode: preferences.mode, offline, onlineKeys });
-  currentRouting.current = { mode: preferences.mode, offline, onlineKeys };
+  const currentRouting = useRef({ mode: preferences.mode, offlineOnly, networkOffline, onlineKeys });
+  currentRouting.current = { mode: preferences.mode, offlineOnly, networkOffline, onlineKeys };
   const alertSettings = useRef({ enabled: preferences.replyAlerts, offeredAt: preferences.replyAlertsOfferedAt, focused });
   alertSettings.current = { enabled: preferences.replyAlerts, offeredAt: preferences.replyAlertsOfferedAt, focused };
   const installed = preferredInstalledModel((id) => localModels.entries[id]?.status === 'ready');
   const floatingSurface = composerSurface(colors);
+  const openDraggedDrawer = useCallback(() => setOverlay((current) => current ?? 'drawer'), []);
+  const closeDraggedDrawer = useCallback(() => setOverlay((current) => current === 'drawer' ? null : current), []);
+  const { gesture: sidebarSwipe, progress: drawerProgress, reveal: revealDrawer } = useDrawerSwipe({
+    width, top: top + 58, bottom: height - composerHeight - 12,
+    enabled: focused && (!overlay || overlay === 'drawer') && !searchOpen && !composerOpen && !editing
+      && !inputMode && !attachmentConsent && !previewAttachment && !lightboxImage && !skillRequest,
+    open: openDraggedDrawer, close: closeDraggedDrawer,
+  });
 
   useEffect(() => {
     attachmentSession.current = true;
@@ -283,7 +291,7 @@ function ChatSession({ welcomePrompt }: { welcomePrompt: string | null }) {
   }, [activeThread, projectDraftId, selectChat]);
 
   useFocusEffect(useCallback(() => {
-    if (searchOpen) return;
+    if (searchOpen || overlay === 'drawer') return;
     if (inputMode && !overlay && Platform.OS === 'web') {
       function handleEscape(event: KeyboardEvent) {
         if (event.key === 'Escape') setInputMode(null);
@@ -315,12 +323,12 @@ function ChatSession({ welcomePrompt }: { welcomePrompt: string | null }) {
 
   useEffect(() => {
     const reply = pending.current;
-    if ((reply?.online && (offline || reply.online.key !== onlineKeys[reply.online.provider])) ||
-      (reply?.images && (imageOffline || reply.images !== imageConnection)) ||
+    if ((reply?.online && (offlineOnly || reply.online.key !== onlineKeys[reply.online.provider])) ||
+      (reply?.images && (offline || reply.images !== imageConnection)) ||
       (reply?.local && preferences.mode === 'Online only')) {
       stop();
     }
-  }, [onlineKeys, offline, preferences.mode, imageConnection, imageOffline]);
+  }, [onlineKeys, offlineOnly, offline, preferences.mode, imageConnection]);
 
   useEffect(() => {
     if (modelPreview) return;
@@ -343,7 +351,8 @@ function ChatSession({ welcomePrompt }: { welcomePrompt: string | null }) {
 
   function openOverlay(kind: ChatLayer) {
     dismissComposer();
-    setOverlay(kind);
+    if (kind === 'drawer') revealDrawer();
+    else setOverlay(kind);
   }
 
   function openMessageActions(turn: Turn, { top, bottom, right }: PressBounds) {
@@ -357,8 +366,7 @@ function ChatSession({ welcomePrompt }: { welcomePrompt: string | null }) {
     setComposerOpen(false);
   }
 
-  const geminiVoiceKey = preferences.geminiVoiceInput && geminiRecordingAvailable && !offline && !privateChat
-    ? onlineKeys.gemini ?? undefined : undefined;
+  const geminiVoiceKey = useGeminiDictationKey(offline || privateChat);
 
   function openVoice(mode: 'dictation' | 'voice') {
     if (!dictationAvailable && !geminiVoiceKey) {
@@ -493,7 +501,9 @@ function ChatSession({ welcomePrompt }: { welcomePrompt: string | null }) {
   function chooseReplyModel(text: string) {
     const preferred = connectedProviders[0];
     if (!modelPreview && retryAcrossModels && !preferred && installed) return installed.choice;
-    const choice = previewModel(preferences.mode, simulatedOffline, model, text, installed?.choice);
+    const chosenLocal = localModel(model);
+    if (networkOffline && preferences.mode === 'Auto' && installed && (!chosenLocal || localModels.entries[chosenLocal.id]?.status !== 'ready')) return installed.choice;
+    const choice = previewModel(preferences.mode, networkOffline, model, text, installed?.choice);
     return model === 'Auto' && preferred && preferred !== 'groq' && isOnlineModel(choice) ? modelsForProvider(preferred)[0] : choice;
   }
 
@@ -610,7 +620,7 @@ function ChatSession({ welcomePrompt }: { welcomePrompt: string | null }) {
   async function replyWithImage(turn: Turn, threadId: string, job: ImageJob, follow = true) {
     const controller = new AbortController();
     const update: PendingReply['update'] = (id, patch, persist, unread) => changeTurn(threadId, id, patch, persist, false, unread);
-    const reply: PendingReply = { id: turn.id, threadId, update, images: !imageOffline ? imageConnection : undefined, interrupt: () => {
+    const reply: PendingReply = { id: turn.id, threadId, update, images: !offline ? imageConnection : undefined, interrupt: () => {
       controller.abort();
       return {};
     } };
@@ -628,7 +638,7 @@ function ChatSession({ welcomePrompt }: { welcomePrompt: string | null }) {
         patch = { answer: 'Image prompt queued.', answeredAt: Date.now() };
         return;
       }
-      const completed = await completeImageJob(reply.images, job, controller.signal, updateImageJobs);
+      const completed = await completeImageJob(reply.images, job, controller.signal, updateImageJobs, recordModelActivity);
       if (pending.current !== reply) return;
       if (timedOut) throw new Error('Image generation timed out. Your prompt is still queued.');
       if (completed) {
@@ -731,7 +741,7 @@ function ChatSession({ welcomePrompt }: { welcomePrompt: string | null }) {
       && (revisionRequested || /\b(?:it|that|those|same|again|continue)\b/iu.test(turn.prompt))
       ? `${turn.prompt}\n${previous?.prompt ?? ''}` : turn.prompt;
     function memoryForRequest(budget: number, route: SummaryRoute) {
-      if (threadId === null || !memoryReady) return '';
+      if (threadId === null || !memoryReady || !preferences.generateMemory) return '';
       const memories = relevantMemories(memoryQuery, memoryFiles, budget, { currentMemoryId: conversationMemoryPrefix + threadId, route });
       const titles = memories.map(({ title }) => title).join(' · ');
       if (titles && titles !== loggedMemories) startStep('Loaded saved memory', titles, 'done');
@@ -757,18 +767,19 @@ function ChatSession({ welcomePrompt }: { welcomePrompt: string | null }) {
     }
 
     const memory = !turn.attachment && threadId !== null && recordMemory && preferences.generateMemory ? requestedMemory(turn.prompt) : undefined;
-    if (memory) {
+    const change = !turn.attachment && threadId !== null && recordMemory && preferences.generateMemory ? memoryChangeRequest(turn.prompt, memoryFiles) : undefined;
+    if (memory || change) {
       if (!memoryReady) {
         showToast('Could not open Memory files.', 'error');
         streamPreview('I couldn’t open Memory files.', 'memory');
       }
       else {
-        const file = newMemoryFile(memory);
-        const saved = startStep('Save memory', file.title);
-        void saveMemory(file).then(() => {
-          showToast('Memory saved.', 'success');
-          saved('done', undefined, savedMemoryActivity);
-          streamPreview('Saved to Memory files.', 'memory');
+        const saved = startStep('Change memory', change?.title);
+        void changeMemoryFromChat(memory, change, previous?.prompt).then(({ text, title, action }) => {
+          const label = action === 'deleted' ? 'Deleted memory' : action === 'updated' ? 'Updated memory' : savedMemoryActivity;
+          showToast(text, action ? 'success' : 'error');
+          saved(action ? 'done' : 'failed', title, action ? label : 'Change memory');
+          streamPreview(text, 'memory');
         }, () => {
           showToast('Could not save the memory. Try again.', 'error');
           saved('failed');
@@ -777,7 +788,7 @@ function ChatSession({ welcomePrompt }: { welcomePrompt: string | null }) {
       }
       return;
     }
-    const recall = !turn.attachment && threadId !== null && recalledMemory(turn.prompt, memoryFiles);
+    const recall = !turn.attachment && threadId !== null && preferences.generateMemory && recalledMemory(turn.prompt, memoryFiles);
     if (recall) {
       if (memoryReady) startStep('Checked Memory files', undefined, 'done');
       else showToast('Could not open Memory files.', 'error');
@@ -827,6 +838,7 @@ function ChatSession({ welcomePrompt }: { welcomePrompt: string | null }) {
       let completed: ReturnType<typeof startStep> | undefined;
       let compacted: ReturnType<typeof startCompaction> | undefined;
       let lastPaint = 0;
+      const startedAt = Date.now();
       reply.local = true;
       reply.interrupt = () => { controller.abort(); return reveal.stop(snapshot); };
       void streamLocalReply(onDevice, turn, turns, instructions, controller.signal, (answer) => {
@@ -848,9 +860,13 @@ function ChatSession({ welcomePrompt }: { welcomePrompt: string | null }) {
         },
         startAnswer: () => { completed = startStep('Generate on device', onDevice.tier); },
       }).then(() => {
+        if (threadId !== null) recordModelActivity({ provider: 'local', model: onDevice.choice, kind: 'reply',
+          startedAt, status: controller.signal.aborted ? 'stopped' : 'completed' });
         completed?.('done');
         finish(snapshot);
       }, async (error) => {
+        if (threadId !== null) recordModelActivity({ provider: 'local', model: onDevice.choice, kind: 'reply',
+          startedAt, status: controller.signal.aborted ? 'stopped' : 'failed' });
         const message = error instanceof Error ? error.message : 'The on-device reply failed. Try again.';
         await compacted?.(undefined, message);
         completed?.('failed', message);
@@ -878,6 +894,8 @@ function ChatSession({ welcomePrompt }: { welcomePrompt: string | null }) {
       const providerName = onlineProviders[provider].name;
       const snapshot = beginAttempt(nextModel, provider);
       const controller = new AbortController();
+      const startedAt = Date.now();
+      let outcome: 'completed' | 'failed' | 'stopped' = 'failed';
       let lastPaint = 0;
       let listening = true;
       let idleTimer: ReturnType<typeof setTimeout>;
@@ -922,11 +940,19 @@ function ChatSession({ welcomePrompt }: { welcomePrompt: string | null }) {
             }
           }, preparation ? 'Low' : preferences.reasoningEffort, preparation === 'summary' ? 768 : preparation === 'checklist' ? 512 : undefined,
         )]);
+        outcome = 'completed';
         return { snapshot };
       } catch (error) {
+        if (controller.signal.aborted && (pending.current !== reply || (error instanceof Error && error.message === 'Reply stopped.'))) outcome = 'stopped';
         return { snapshot, error: error instanceof GroqError ? error : new GroqError(onlineErrorMessage(error, provider)) };
       } finally {
         stopListening();
+        if (threadId !== null) {
+          const resolved = snapshot.providerModelId;
+          const modelUsed = provider === 'openrouter' && resolved && resolved !== 'openrouter/free' ? resolved : nextModel;
+          recordModelActivity({ provider, model: modelUsed, kind: preparation === 'summary' ? 'context' : preparation === 'checklist' ? 'plan' : 'reply',
+            status: outcome, startedAt, tokens: snapshot.usage?.totalTokens });
+        }
       }
     }
 
@@ -935,7 +961,7 @@ function ChatSession({ welcomePrompt }: { welcomePrompt: string | null }) {
       try {
         const network = await getNetworkStateAsync().catch(() => undefined);
         if (pending.current !== reply) return;
-        if (currentRouting.current.offline || network?.isConnected === false || network?.isInternetReachable === false) {
+        if (currentRouting.current.offlineOnly || network?.isConnected === false || network?.isInternetReachable === false) {
           finish({ failed: true, error: 'Connect to the internet to ask about this photo.' });
           return;
         }
@@ -953,7 +979,7 @@ function ChatSession({ welcomePrompt }: { welcomePrompt: string | null }) {
           const cooldown = groqCooldowns.get(candidate);
           if (cooldown && cooldown.until > Date.now()) continue;
           const wait = Math.min(24_000, deadline - Date.now());
-          if (wait <= 1000 || pending.current !== reply || currentRouting.current.offline) break;
+          if (wait <= 1000 || pending.current !== reply || currentRouting.current.offlineOnly || currentRouting.current.networkOffline) break;
           reply.online = { provider, key };
           const complete = startStep('Analyze photo', `${onlineProviders[provider].name} · ${candidate}`);
           const { snapshot, error } = await attemptOnline(candidate, key, wait, messages);
@@ -984,15 +1010,18 @@ function ChatSession({ welcomePrompt }: { welcomePrompt: string | null }) {
       usedProviders.add(provider);
       reply.online = { provider, key };
       function stillOnline() {
-        return pending.current === reply && !currentRouting.current.offline && currentRouting.current.onlineKeys[provider] === key;
+        return pending.current === reply && !currentRouting.current.offlineOnly && currentRouting.current.onlineKeys[provider] === key;
       }
       function maySwitch() {
         return automatic && currentRouting.current.mode === 'Auto';
       }
+      function lostConnection() {
+        return currentRouting.current.mode === 'Auto' && currentRouting.current.networkOffline;
+      }
       const network = await getNetworkStateAsync().catch(() => undefined);
       if (!stillOnline()) return;
       if (network?.isConnected === false || network?.isInternetReachable === false) {
-        if (maySwitch() && installed) runLocal(installed);
+        if (currentRouting.current.mode === 'Auto' && installed) runLocal(installed);
         else finish({ source: provider, failed: true, error: `Connect to the internet to use ${providerName}.` });
         return;
       }
@@ -1015,6 +1044,7 @@ function ChatSession({ welcomePrompt }: { welcomePrompt: string | null }) {
       let outline = '';
       const memory = memoryForRequest(1600, 'online');
       for (const [index, candidate] of candidates.entries()) {
+        if (lostConnection()) break;
         const routerRetry = retryRouter && index === 1;
         if (routerRetry && !attempted) break;
         if (provider === 'groq' && !primaryRoutes.includes(candidate) && !activeRateLimit(primaryRoutes, groqCooldowns)) break;
@@ -1074,6 +1104,7 @@ function ChatSession({ welcomePrompt }: { welcomePrompt: string | null }) {
         if (preparationError && (!preparationError.recovery || preparationError.rateLimit || preparationError.recovery === 'offline')) {
           if (preparationError.cooldownMs > 0) groqCooldowns.set(candidate, { until: Date.now() + preparationError.cooldownMs, rateLimit: preparationError.rateLimit });
           lastFailure = { model: candidate, source: provider, error: preparationError.message };
+          if (lostConnection()) break;
           if (!preparationError.recovery || !maySwitch()) {
             finish({ ...lastFailure, failed: true });
             return;
@@ -1115,6 +1146,7 @@ function ChatSession({ welcomePrompt }: { welcomePrompt: string | null }) {
         completeAnswer('failed', error.message);
         if (error.cooldownMs > 0) groqCooldowns.set(candidate, { until: Date.now() + error.cooldownMs, rateLimit: error.rateLimit });
         lastFailure = { ...snapshot, error: error.message };
+        if (lostConnection()) break;
         if (retryRouter && !routerRetry && error.recovery === 'alternate' && !error.rateLimit && !snapshot.answer?.trim()) continue;
         if (!maySwitch() || !error.recovery) {
           finish({ ...lastFailure, failed: true });
@@ -1122,12 +1154,12 @@ function ChatSession({ welcomePrompt }: { welcomePrompt: string | null }) {
         }
         if (provider === 'openrouter' || error.recovery === 'offline') break;
       }
-      const nextProvider = maySwitch() && !lastFailure.answer?.trim() && onlineDeadline - Date.now() > 1000
+      const nextProvider = maySwitch() && !currentRouting.current.networkOffline && !lastFailure.answer?.trim() && onlineDeadline - Date.now() > 1000
         ? onlineProviderNames.find((candidate) => !usedProviders.has(candidate) && currentRouting.current.onlineKeys[candidate]
           && (!privateChat || privateOnlineConsent.current.has(candidate))) : undefined;
       const nextKey = nextProvider && currentRouting.current.onlineKeys[nextProvider];
       if (nextProvider && nextKey) await runOnline(modelsForProvider(nextProvider)[0], nextKey);
-      else if (maySwitch() && installed) runLocal(installed);
+      else if (installed && (maySwitch() || lostConnection())) runLocal(installed);
       else finish({ ...lastFailure, failed: true });
     }
     if (photo) void runPhoto(photo);
@@ -1161,7 +1193,7 @@ function ChatSession({ welcomePrompt }: { welcomePrompt: string | null }) {
     if (privateChat) { showToast('Generate images from a regular chat to save them in Images.', 'info'); return; }
     if (attachment) { showToast('Describe the image in text. This image generator uses text prompts.', 'info'); return; }
     if (prompt.length > maxImagePromptLength) { showToast(`Shorten the image prompt to ${maxImagePromptLength} characters.`, 'error'); return; }
-    if (!imageOffline && !imageConnection) {
+    if (!offline && !imageConnection) {
       openOverlay({ kind: 'online-connection', provider: 'cloudflare' });
       return;
     }
@@ -1258,7 +1290,8 @@ function ChatSession({ welcomePrompt }: { welcomePrompt: string | null }) {
     function submit(fields: Pick<Turn, 'model' | 'skillName' | 'skillAutomatic' | 'attachment'>, imageJob?: ImageJob) {
       const sentAt = Date.now();
       const id = sentAt.toString(36) + '-' + (++sequence.current) + '-' + Math.random().toString(36).slice(2, 10);
-      const turn: Turn = { ...fields, id, prompt: text, sentAt, generating: true, imageJobId: imageJob?.id };
+      const turn: Turn = { ...fields, id, prompt: text, sentAt, generating: true, imageJobId: imageJob?.id,
+        memorySkipped: preferences.generateMemory ? undefined : true };
       const threadId = privateChat ? null : (activeThread ?? id);
 
       if (privateChat) setPrivateTurns((items) => [...items, turn]);
@@ -1336,7 +1369,10 @@ function ChatSession({ welcomePrompt }: { welcomePrompt: string | null }) {
 
   return (
     <KeyboardViewport enabled={overlay !== 'drawer'}>
-      <Frame rounded="top-outline" header={(
+      <GestureDetector gesture={sidebarSwipe} touchAction="pan-y" userSelect="auto" enableContextMenu>
+        <View collapsable={false} style={styles.fill}
+          accessibilityElementsHidden={overlay === 'drawer'} importantForAccessibility={overlay === 'drawer' ? 'no-hide-descendants' : 'auto'}>
+          <Frame rounded="top-outline" header={(
         <Header>
           <IconButton icon="menu" label="Open menu" onPress={() => openOverlay('drawer')} />
           {title ? <AppBarTitle>{title}</AppBarTitle> : <View style={styles.fill} />}
@@ -1366,8 +1402,15 @@ function ChatSession({ welcomePrompt }: { welcomePrompt: string | null }) {
           </View>
         </Header>
       )}>
-        {offline && <View style={styles.banner}><Notice icon="offline">{modelPreview ? 'Offline preview · Demo replies'
-          : installed ? 'Offline · On-device replies' : 'Offline · Install a model to chat'}</Notice></View>}
+        {offline && <View role="status" accessibilityLiveRegion="polite" style={[styles.connectionStatus, { borderBottomColor: colors.line }]}>
+          <Icon name="offline" size={19} color={colors.muted} />
+          <Label kind="small" muted style={styles.fill}>{preferences.mode === 'Online only' ? 'No internet connection'
+            : modelPreview ? 'Offline preview · Demo replies' : installed ? offlineOnly && !networkOffline ? 'On-device replies' : 'Offline · On-device replies'
+              : 'Offline · No downloaded model'}</Label>
+          {!installed && !modelPreview && preferences.mode !== 'Online only' && <Action label="Open offline models" onPress={() => go('models')} style={styles.connectionLink}>
+            <Label kind="small" style={{ color: colors.accentText }}>Models</Label>
+          </Action>}
+        </View>}
         {historyError && !privateChat && <View style={styles.banner}>
           <Pill label={historyReady ? 'Retry saving history' : 'Retry opening history'} onPress={retryHistory} />
         </View>}
@@ -1411,7 +1454,7 @@ function ChatSession({ welcomePrompt }: { welcomePrompt: string | null }) {
                   {turn.imageJobId ? (
                     <View style={styles.reply} onLayout={({ nativeEvent: { layout } }) => replyOffsets.current.set(turn.id, layout.y)}>
                       {image ? <>
-                        <Action label="Open generated image" onPress={() => setPreviewGenerated(image)} style={styles.generatedImage}>
+                        <Action label="Open generated image" onPress={() => setLightboxImage(image)} style={styles.generatedImage}>
                           <MediaImage image={image} large />
                         </Action>
                         <View style={styles.replyFooter}>
@@ -1429,9 +1472,9 @@ function ChatSession({ welcomePrompt }: { welcomePrompt: string | null }) {
                             : job ? 'Image prompt queued.' : 'This image is no longer in the gallery.'}</Label>
                           <View style={styles.replyActions}>
                             {job && !turn.failed && !turn.stopped
-                              ? <Pill label="Send queued prompt" disabled={!!running || imageOffline} onPress={() => regenerate(turn)} />
+                              ? <Pill label="Send queued prompt" disabled={!!running || offline} onPress={() => regenerate(turn)} />
                               : <IconButton icon="refresh" label="Try again" size={44} glyphSize={20} solid={false} highlight
-                                disabled={!!running || imageOffline} onPress={() => regenerate(turn)} />}
+                                disabled={!!running || offline} onPress={() => regenerate(turn)} />}
                             {job && <IconButton icon="image" label="View gallery" size={44} glyphSize={20} solid={false} highlight onPress={() => go('images')} />}
                           </View>
                         </>}
@@ -1467,7 +1510,7 @@ function ChatSession({ welcomePrompt }: { welcomePrompt: string | null }) {
                     {running !== turn.id && (turn.answer || !turn.failed) && <View style={styles.replyActions}>
                       {!!turn.answer && <CopyControl content={turn.answer} label="Copy reply" />}
                       {!!turn.answer?.trim() && !turn.generating && <IconButton icon={readingReply === turn.id ? 'stop' : 'play'}
-                        size={44} glyphSize={readingReply === turn.id ? 24 : 20} solid={false} highlight accent={readingReply === turn.id}
+                        size={44} glyphSize={readingReply === turn.id ? 26 : 20} solid={false} highlight accent={readingReply === turn.id}
                         label={readingReply === turn.id ? 'Stop reading reply' : 'Read reply aloud'} disabled={!!inputMode}
                         onPress={() => toggleReplyReading(turn)} />}
                       {!turn.failed && <IconButton icon="refresh" size={44} glyphSize={20} solid={false} highlight
@@ -1498,12 +1541,12 @@ function ChatSession({ welcomePrompt }: { welcomePrompt: string | null }) {
             <Pressable accessible={false} focusable={false} style={styles.welcome} onPress={dismissComposer}>
               {privateChat ? (
                 <>
-                  <Icon name="ghost" size={58} />
-                  <Label kind="strong" accessibilityRole="header" style={styles.privateTitle}>Incognito</Label>
-                  <Label style={[styles.center, styles.privateCopy]}>Incognito chats stay out of history and search. Lumen asks before sending messages to an online provider.</Label>
-                  <Action label="Learn more about Incognito" onPress={() => go('privacy')}>
-                    <Label muted style={styles.privacyLink}>Learn more</Label>
-                  </Action>
+                  <View style={[styles.privateMark, { backgroundColor: colors.soft }]}><Icon name="ghost" size={35} color={colors.accentText} /></View>
+                  <View style={styles.privateIntro}>
+                    <Label kind="serif" accessibilityRole="header" style={styles.privateTitle}>Incognito</Label>
+                    <Label muted style={[styles.center, styles.privateCopy]}>This chat stays out of history, search, and Memory files. Lumen asks before using an online provider.</Label>
+                  </View>
+                  <Pill label="Privacy details" onPress={() => go('privacy')} />
                 </>
               ) : (
                 <>
@@ -1512,9 +1555,9 @@ function ChatSession({ welcomePrompt }: { welcomePrompt: string | null }) {
                     style={[styles.welcomeTitle, { fontSize: welcomeFontSize, lineHeight: Math.ceil(welcomeFontSize * 1.22) }]}>
                     {welcomeTitle}
                   </Label>
-                  <View style={styles.status}>
+                  {!offline && <View style={styles.status}>
                     <Pill label="BYOK" onPress={() => openOverlay({ kind: 'online-connection' })} />
-                  </View>
+                  </View>}
                 </>
               )}
             </Pressable>
@@ -1583,7 +1626,8 @@ function ChatSession({ welcomePrompt }: { welcomePrompt: string | null }) {
               <Label muted kind="small">Editing message</Label>
               <IconButton icon="close" label="Cancel edit" solid={false} size={32} onPress={cancelEdit} />
             </View>}
-            <View testID="chat-composer" style={[composerStyles.surface, !expanded && !inputMode && composerStyles.collapsed, floatingSurface, privateChat && { borderStyle: 'dashed' }]}>
+            <View testID="chat-composer" style={[composerStyles.surface, !expanded && !inputMode && composerStyles.collapsed, floatingSurface,
+              privateChat && { borderStyle: 'dashed', borderColor: colors.muted }]}>
               {inputMode === 'dictation' ? <DictationInput offlineOnly={offline || privateChat} geminiKey={geminiVoiceKey}
                 cancel={() => setInputMode(null)} finish={finishDictation} />
                 : inputMode === 'voice' ? <ChatVoicePanel
@@ -1595,19 +1639,19 @@ function ChatSession({ welcomePrompt }: { welcomePrompt: string | null }) {
                     onOpen={() => { dismissComposer(); setPreviewAttachment(draftAttachment); }} />}
                   {imageDraft && !privateChat && <View style={[styles.activeSkill, { backgroundColor: colors.soft, borderColor: colors.line }]}>
                     <Icon name="image" size={14} color={colors.accentText} />
-                    <Label kind="small" style={{ color: colors.accentText }}>{imageOffline ? 'Queue image prompt' : imageEditDraft ? 'Edit image' : 'Generate image'}</Label>
+                    <Label kind="small" style={{ color: colors.accentText }}>{offline ? 'Queue image prompt' : imageEditDraft ? 'Edit image' : 'Generate image'}</Label>
                   </View>}
                   {!imageDraft && activeSkill && <View accessible accessibilityLabel={`Active skill: /${activeSkill.name}`} testID="active-skill"
                     style={[styles.activeSkill, { backgroundColor: colors.soft, borderColor: colors.line }]}>
                     <Icon name="spark" size={14} color={colors.accentText} />
                     <Label kind="small" numberOfLines={1} style={[styles.activeSkillLabel, { color: colors.accentText }]}>/{activeSkill.name}</Label>
                   </View>}
-                  {!expanded && <IconButton icon="plus" label="Attach" onPress={() => openOverlay('menu')} size={36} glyphSize={18} />}
+                  {!expanded && <IconButton icon="plus" label="Attach" onPress={() => openOverlay('menu')} size={36} glyphSize={22} />}
                   <TextInput
                     {...composerField}
                     ref={composerInput}
                     accessibilityLabel="Message Lumen"
-                    placeholder={expanded ? 'Ask anything' : started ? 'Reply' : 'Type a message'}
+                    placeholder={started ? 'Reply' : 'Ask Lumen'}
                     onChangeText={changeComposerText}
                     onSelectionChange={({ nativeEvent: { selection } }) => {
                       setDraftSelection((current) => current?.start === selection.start && current.end === selection.end ? current : selection);
@@ -1620,7 +1664,7 @@ function ChatSession({ welcomePrompt }: { welcomePrompt: string | null }) {
                     maxLength={8000}
                   />
                   <View style={[composerStyles.actions, expanded && composerStyles.expandedActions]}>
-                    {expanded && <IconButton icon="plus" label="Attach" onPress={() => openOverlay('menu')} size={36} glyphSize={18} />}
+                    {expanded && <IconButton icon="plus" label="Attach" onPress={() => openOverlay('menu')} size={36} glyphSize={22} />}
                     {expanded && (imageEditDraft && !privateChat ? (
                       <View style={styles.modelTarget}><Label kind="small" numberOfLines={1}>FLUX.2 Klein 4B</Label></View>
                     ) : (
@@ -1631,10 +1675,11 @@ function ChatSession({ welcomePrompt }: { welcomePrompt: string | null }) {
                       </Action>
                     ))}
                     {expanded && <View style={styles.fill} />}
-                    <IconButton icon="mic" label="Dictate" onPress={() => openVoice('dictation')} size={36} glyphSize={18} />
+                    <IconButton icon="mic" label="Dictate" onPress={() => openVoice('dictation')} size={36} glyphSize={22} />
                     {running || draft.trim() || draftAttachment ? (
                       <IconButton icon={running ? 'stop' : 'send'} label={running ? 'Stop reply' : editing ? 'Resend edited message' : 'Send'}
-                        disabled={!running && !privateChat && !historyReady} accent onPress={running ? stop : send} size={38} />
+                        disabled={!running && !privateChat && !historyReady} accent onPress={running ? stop : send}
+                        size={running ? 42 : 38} glyphSize={running ? 26 : undefined} />
                     ) : (
                       <IconButton icon="wave" label="Voice mode" accent onPress={() => openVoice('voice')} size={38} />
                     )}
@@ -1646,10 +1691,11 @@ function ChatSession({ welcomePrompt }: { welcomePrompt: string | null }) {
         <Animated.View pointerEvents="box-none" style={[StyleSheet.absoluteFill, keyboardDockOffset]}>
           <ToastViewport enabled={focused} priority={1} bottom={composerHeight + (showJumpToLatest ? 62 : 8)} />
         </Animated.View>
-      </Frame>
+          </Frame>
+        </View>
+      </GestureDetector>
       {previewAttachment && <AttachmentPreview attachment={previewAttachment} onClose={() => setPreviewAttachment(undefined)} />}
-      {previewGenerated && <GeneratedImagePreview image={previewGenerated} exporting={exportingImage} onClose={() => setPreviewGenerated(undefined)}
-        onSave={() => { void exportImage(previewGenerated, 'save'); }} />}
+      {lightboxImage && <ImageLightbox image={lightboxImage} onClose={() => setLightboxImage(undefined)} />}
       {attachmentConsent && <OnlineConsent title="Send attachment online?"
         item={{ icon: attachmentConsent.attachment.kind === 'image' ? 'image' : 'file', label: attachmentConsent.attachment.name }}
         detail={attachmentConsent.detail} confirmLabel="Send online"
@@ -1670,7 +1716,8 @@ function ChatSession({ welcomePrompt }: { welcomePrompt: string | null }) {
         : overlay === 'conversation-actions' ? thread && <ConversationActions thread={thread} onClose={() => setOverlay(null)}
         onOutline={() => openOverlay('conversation-outline')} />
         : overlay === 'conversation-outline' ? thread && <ConversationOutline thread={thread} onClose={() => setOverlay(null)} onJump={jumpToMessage} />
-        : overlay && <ChatOverlay kind={overlay} imagePicker={overlay === 'sheet' && imageDraft && !privateChat} onClose={() => setOverlay(null)} go={go} newChat={() => newChat()}
+        : overlay && <ChatOverlay kind={overlay} drawerProgress={overlay === 'drawer' ? drawerProgress : undefined}
+          imagePicker={overlay === 'sheet' && imageDraft && !privateChat} onClose={() => setOverlay(null)} go={go} newChat={() => newChat()}
           openThread={openThread} attach={(kind) => { void attachToDraft(kind); }} importSkill={() => setSkillRequest({ link: '', insertAt: cursor })}
           createImage={editing || inputMode ? undefined : () => {
             if (!imageDraft) updateDraft(`Generate an image of ${draft.trimStart()}`);
@@ -1684,11 +1731,14 @@ const styles = StyleSheet.create({
   generatedImage: { width: '100%', maxWidth: 520, alignSelf: 'flex-start' },
   fill: { flex: 1 },
   center: { textAlign: 'center' },
-  privateTitle: { textAlign: 'center', fontSize: 22, lineHeight: 28 },
-  privateCopy: { maxWidth: 350, lineHeight: 24 },
-  privacyLink: { textDecorationLine: 'underline' },
+  privateMark: { width: 62, height: 62, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
+  privateIntro: { alignItems: 'center', gap: 10 },
+  privateTitle: { textAlign: 'center', fontSize: 31, lineHeight: 37 },
+  privateCopy: { maxWidth: 316, lineHeight: 23 },
   segment: { flexDirection: 'row', gap: 3 },
   banner: { marginHorizontal: chatGutter, marginTop: 7 },
+  connectionStatus: { marginHorizontal: chatGutter, flexDirection: 'row', alignItems: 'center', gap: 9, minHeight: 42, borderBottomWidth: StyleSheet.hairlineWidth },
+  connectionLink: { minHeight: 40, paddingHorizontal: 8, borderRadius: 12 },
   scrollContent: { flexGrow: 1 },
   welcome: { flexGrow: 1, justifyContent: 'center', alignItems: 'center', paddingHorizontal: welcomePadding, paddingVertical: 36, gap: 20 },
   welcomeTitle: { width: '100%', maxWidth: welcomeTitleMaxWidth, textAlign: 'center',

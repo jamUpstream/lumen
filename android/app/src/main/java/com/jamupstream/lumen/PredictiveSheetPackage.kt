@@ -118,7 +118,8 @@ private class PredictiveSheetView(private val reactContext: ThemedReactContext) 
   private fun registerBackCallback(imeVisible: Boolean = keyboardVisible()) {
     if (!isAttachedToWindow || !hasWindowFocus() || dispatcher != null || imeVisible) return
     dispatcher = findOnBackInvokedDispatcher()?.also {
-      it.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback)
+      // The dialog's default callback only sees release. Give the visible sheet gesture progress.
+      it.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_OVERLAY, callback)
     }
   }
 

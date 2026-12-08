@@ -8,8 +8,8 @@ type ThreadRow = { id: string; title: string; renamed: number; pinned_at: number
 export async function initializeChatDatabase(db: SQLiteDatabase) {
   await db.execAsync('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
   const version = (await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version'))?.user_version ?? 0;
-  if (version > 5) throw new Error('This version of Lumen cannot read the chat database.');
-  if (version === 5) return;
+  if (version > 6) throw new Error('This version of Lumen cannot read the chat database.');
+  if (version === 6) return;
 
   await db.withTransactionAsync(async () => {
     if (version === 1) await db.execAsync('ALTER TABLE threads ADD COLUMN unread INTEGER NOT NULL DEFAULT 0;');
@@ -33,7 +33,7 @@ export async function initializeChatDatabase(db: SQLiteDatabase) {
       PRIMARY KEY (thread_id, position)
     );
     `);
-    await db.execAsync(`
+    if (version < 5) await db.execAsync(`
       CREATE TABLE IF NOT EXISTS memory_files (
         id TEXT PRIMARY KEY NOT NULL,
         title TEXT NOT NULL,
@@ -51,7 +51,10 @@ export async function initializeChatDatabase(db: SQLiteDatabase) {
         updated_at INTEGER NOT NULL
       );
       ALTER TABLE threads ADD COLUMN project_id TEXT REFERENCES projects(id) ON DELETE SET NULL;
-      PRAGMA user_version = 5;
+    `);
+    await db.execAsync(`
+      ALTER TABLE memory_files ADD COLUMN category TEXT CHECK (category IN ('topic', 'area', 'person'));
+      PRAGMA user_version = 6;
     `);
   });
 }
@@ -63,14 +66,14 @@ export function clearChatDatabase(db: SQLiteDatabase) {
 }
 
 export function readDatabaseMemory(db: SQLiteDatabase) {
-  return db.getAllAsync<MemoryFile>('SELECT id, title, content, updated_at AS updatedAt FROM memory_files ORDER BY updated_at DESC, id DESC');
+  return db.getAllAsync<MemoryFile>('SELECT id, title, content, updated_at AS updatedAt, category FROM memory_files ORDER BY updated_at DESC, id DESC');
 }
 
 export async function saveDatabaseMemory(db: SQLiteDatabase, file: MemoryFile) {
   await db.runAsync(`
-    INSERT INTO memory_files (id, title, content, updated_at) VALUES (?, ?, ?, ?)
-    ON CONFLICT(id) DO UPDATE SET title = excluded.title, content = excluded.content, updated_at = excluded.updated_at
-  `, file.id, file.title, file.content, file.updatedAt);
+    INSERT INTO memory_files (id, title, content, updated_at, category) VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET title = excluded.title, content = excluded.content, updated_at = excluded.updated_at, category = excluded.category
+  `, file.id, file.title, file.content, file.updatedAt, file.category ?? null);
 }
 
 export async function deleteDatabaseMemory(db: SQLiteDatabase, id: string) {

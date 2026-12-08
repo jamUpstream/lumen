@@ -4,6 +4,7 @@ import { fetch as request } from 'expo/fetch';
 import { useEffect, useRef, useState } from 'react';
 import { AppState, Platform, StyleSheet, View } from 'react-native';
 import { IconButton, Label } from './ui';
+import { VoiceWaveform } from './voice-waveform';
 
 const audio = Platform.OS === 'web' || requireOptionalNativeModule('ExpoAudio')
   ? require('expo-audio') as typeof import('expo-audio') : undefined;
@@ -133,9 +134,12 @@ function RecordingInput({ apiKey, cancel, finish, module }: GeminiDictationProps
   return (
     <View style={styles.row}>
       <IconButton icon="close" label="Cancel dictation" size={38} onPress={cancel} />
-      <Label muted kind="small" style={styles.status} accessibilityLiveRegion="polite">
-        {phase === 'recording' ? 'Recording…' : phase === 'transcribing' ? 'Lumen is transcribing…' : 'Starting microphone…'}
-      </Label>
+      <View style={styles.status}>
+        <Label muted kind="small" accessibilityLiveRegion="polite">
+          {phase === 'recording' ? 'Recording…' : phase === 'transcribing' ? 'Lumen is transcribing…' : 'Starting microphone…'}
+        </Label>
+        {phase === 'recording' && <VoiceWaveform testID="dictation-waveform" />}
+      </View>
       <IconButton icon="check" label="Transcribe recording" size={40} accent disabled={phase !== 'recording'}
         onPress={() => endRecording.current?.()} />
     </View>
@@ -144,5 +148,5 @@ function RecordingInput({ apiKey, cancel, finish, module }: GeminiDictationProps
 
 const styles = StyleSheet.create({
   row: { width: '100%', flexDirection: 'row', alignItems: 'center', gap: 8 },
-  status: { flex: 1 },
+  status: { flex: 1, minWidth: 0, gap: 3 },
 });

@@ -4,6 +4,7 @@ import { Image, Platform } from 'react-native';
 import { imageCredentials, requestWorkersAI, type ImageConnection, type ImageGeneration, type ImageModel } from './cloudflare-workers-ai';
 import { imageExtension, type ImageExtension } from './media';
 import { imageSource } from './media-storage';
+import type { ModelActivity } from './model-activity';
 
 export { imageCredentials, imageModels, maxImagePromptLength, type ImageConnection, type ImageModel } from './cloudflare-workers-ai';
 export type ImageChoice = 'Auto' | ImageModel;
@@ -85,10 +86,12 @@ function generationError(status: number, retryAfter: string | null) {
   return 'Cloudflare could not generate this image. Try again later.';
 }
 
-export async function generateWorkersImage(connection: ImageConnection, job: ImageJob, signal: AbortSignal) {
+type RecordActivity = (entry: Omit<ModelActivity, 'durationMs'>) => void;
+
+export async function generateWorkersImage(connection: ImageConnection, job: ImageJob, signal: AbortSignal, record: RecordActivity) {
   const reference = job.reference && await prepareReference(job.reference);
   try {
-    return await runGeneration(connection, job, signal, reference);
+    return await runGeneration(connection, job, signal, record, reference);
   } finally {
     if (reference) {
       if (Platform.OS === 'web') URL.revokeObjectURL(reference.uri);
@@ -97,31 +100,39 @@ export async function generateWorkersImage(connection: ImageConnection, job: Ima
   }
 }
 
-async function runGeneration(connection: ImageConnection, job: ImageJob, signal: AbortSignal, reference?: { uri: string; base64?: string }) {
+async function runGeneration(connection: ImageConnection, job: ImageJob, signal: AbortSignal, record: RecordActivity, reference?: { uri: string; base64?: string }) {
   signal.throwIfAborted?.();
   const choice = reference ? 'FLUX.2 Klein 4B' : job.choice;
   const candidates: ImageModel[] = choice === 'Auto' ? ['FLUX.1 Schnell', 'FLUX.2 Klein 4B'] : [choice];
   for (const [index, model] of candidates.entries()) {
-    const response = await requestImage(connection, signal, { model, prompt: job.prompt }, reference);
-    if (!response.ok) {
-      const retryAfter = response.headers.get('retry-after');
-      if (index + 1 < candidates.length && !retryAfter && [404, 503].includes(response.status)) continue;
-      throw new Error(generationError(response.status, retryAfter));
-    }
-    let bytes: Uint8Array;
-    if (response.headers.get('content-type')?.startsWith('image/')) {
-      bytes = new Uint8Array(await response.arrayBuffer());
-    } else {
-      const payload = await response.json();
-      const image = payload?.result?.image ?? payload?.image;
-      if (payload?.success === false || typeof image !== 'string' || image.length > 16 * 1024 * 1024) {
-        throw new Error('Cloudflare did not return an image for this prompt.');
+    const startedAt = Date.now();
+    let completed = false;
+    try {
+      const response = await requestImage(connection, signal, { model, prompt: job.prompt }, reference);
+      if (!response.ok) {
+        const retryAfter = response.headers.get('retry-after');
+        if (index + 1 < candidates.length && !retryAfter && [404, 503].includes(response.status)) continue;
+        throw new Error(generationError(response.status, retryAfter));
       }
-      bytes = toByteArray(image);
+      let bytes: Uint8Array;
+      if (response.headers.get('content-type')?.startsWith('image/')) {
+        bytes = new Uint8Array(await response.arrayBuffer());
+      } else {
+        const payload = await response.json();
+        const image = payload?.result?.image ?? payload?.image;
+        if (payload?.success === false || typeof image !== 'string' || image.length > 16 * 1024 * 1024) {
+          throw new Error('Cloudflare did not return an image for this prompt.');
+        }
+        bytes = toByteArray(image);
+      }
+      const extension = imageExtension(bytes);
+      if (!extension) throw new Error('Cloudflare returned an unsupported image.');
+      completed = true;
+      return { bytes, output: { model, extension } };
+    } finally {
+      record({ provider: 'cloudflare', model, kind: 'image', startedAt,
+        status: completed ? 'completed' : signal.aborted ? 'stopped' : 'failed' });
     }
-    const extension = imageExtension(bytes);
-    if (!extension) throw new Error('Cloudflare returned an unsupported image.');
-    return { bytes, output: { model, extension } };
   }
   throw new Error('No image model could generate this prompt.');
 }

@@ -78,7 +78,7 @@ export function PrivacyPolicy() {
   return <>
     <Label muted>This policy describes what Lumen stores and what it shares when you use its features.</Label>
     <Section title="Local storage">
-      <Label muted>Lumen stores regular chat history, drafts and their attachments, projects, memories, generated images, skills, your profile, and settings locally. On Android, API keys are stored in the device’s secure storage. On the web, keys are kept in memory and cleared when you reload the app.</Label>
+      <Label muted>Lumen stores regular chat history, drafts and their attachments, projects, memories, generated images, skills, your profile, and settings locally. Model usage stores request metadata locally and skips Incognito. On Android, API keys are stored in the device’s secure storage. On the web, keys are kept in memory and cleared when you reload the app.</Label>
     </Section>
     <Section title="Online chat and attachments">
       <Label muted>Groq, Google Gemini, or OpenRouter may receive your prompt, relevant chat context, saved memories, and response or project instructions. A provider can summarize older messages to keep long chats working. When you send an attachment online, a provider may receive the photo or text extracted from the file. Provider policies govern how they handle that data.</Label>

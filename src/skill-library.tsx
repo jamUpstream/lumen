@@ -13,14 +13,14 @@ import { Label, Notice, Pill, Row, SheetHeader } from './ui';
 type SkillPanel = { kind: 'import'; preview?: Skill } | { kind: 'view'; skill: Skill };
 
 export function SkillsLibrary() {
-  const { colors, preferences, simulatedOffline, update } = useLumen();
+  const { colors, preferences, networkOffline, update } = useLumen();
   const showToast = useToast();
   const [panel, setPanel] = useState<SkillPanel>();
   const [removing, setRemoving] = useState<Skill>();
   const [busy, setBusy] = useState(false);
   const [picking, setPicking] = useState(false);
   const skills = availableSkills(preferences.skills);
-  const offline = preferences.mode === 'Offline only' || simulatedOffline;
+  const offline = preferences.mode === 'Offline only' || networkOffline;
 
   function openMarkdown() {
     setPicking(true);
@@ -73,7 +73,7 @@ export function SkillsLibrary() {
 export function SkillImport({ initialRequest, initialSkill, onClose, onInstalled }: {
   initialRequest?: SkillImportRequest; initialSkill?: Skill; onClose: () => void; onInstalled?: (skill: Skill) => void;
 }) {
-  const { colors, preferences, simulatedOffline, update } = useLumen();
+  const { colors, preferences, networkOffline, update } = useLumen();
   const showToast = useToast();
   const [link, setLink] = useState(initialRequest?.link ?? '');
   const [candidates, setCandidates] = useState<SkillCandidate[]>([]);
@@ -85,7 +85,7 @@ export function SkillImport({ initialRequest, initialSkill, onClose, onInstalled
   const bottom = useSheetBottomInset();
   const existing = skill && preferences.skills.find(({ name }) => name === skill.name);
   const sourceConflict = existing && existing.source !== skill?.source;
-  const offline = preferences.mode === 'Offline only' || simulatedOffline;
+  const offline = preferences.mode === 'Offline only' || networkOffline;
   useErrorToast(sourceConflict ? 'A skill with this name is already installed from another source.' : undefined);
 
   async function install(preview: Skill, after: () => void, signal?: AbortSignal) {
